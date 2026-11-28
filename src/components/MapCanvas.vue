@@ -9,13 +9,15 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useEditorStore } from '@/stores/editor'
 import { FLIP_D, FLIP_H, FLIP_V, isObjectGroup, isTileLayer, rawGid } from '@/tmx/types'
-import type { TmxObject, TmxTileset } from '@/tmx/types'
+import type { TmxObject, TmxProperties, TmxTileset } from '@/tmx/types'
 import { tileSourceRect } from '@/tmx/images'
 import { gidColor } from '@/render/avgColor'
 import { objectColor } from '@/game/triggers'
+import { getUnitPreview, useUnitPreviewImages } from '@/game/unitPreview'
 import Minimap from '@/components/Minimap.vue'
 
 const store = useEditorStore()
+const { images: unitImages } = useUnitPreviewImages()
 const { rev, structRev, tool, showGrid, showObjects, selectedObjectId, highlightActiveLayer, showMinimap, unitPreset } =
   storeToRefs(store)
 
@@ -256,6 +258,15 @@ function drawTile(
   ctx.restore()
 }
 
+function drawUnitImage(ctx: CanvasRenderingContext2D, properties: TmxProperties, x: number, y: number, w: number, h: number): boolean {
+  const preview = getUnitPreview(properties)
+  const bitmap = preview && unitImages.value[preview.tileset.image]
+  if (!preview || !bitmap) return false
+  const src = tileSourceRect(preview.tileset, preview.localId)
+  ctx.drawImage(bitmap, src.x, src.y, src.w, src.h, x, y, w, h)
+  return true
+}
+
 function drawObjects(ctx: CanvasRenderingContext2D, z: number) {
   const m = store.map!
   // 编辑对象时才给矩形铺淡填充；平时只描边，避免 Triggers 大区域挡住地形
@@ -272,20 +283,27 @@ function drawObjects(ctx: CanvasRenderingContext2D, z: number) {
       const col = objectColor(o.type, o.name)
       const selected = isActiveGroup && o.id === selectedObjectId.value
 
-      // 有 gid 的对象画地块图
+      let hasUnitImage = false
+      // 已有 gid 的对象保持 TMX 图块锚点；按名称单位使用游戏读取的矩形中心。
       if (o.gid) {
         // TMX 对象锚点为左下角
         drawTile(ctx, m, o.gid, sx, sy - (o.height || m.tileheight) * z, sw || m.tilewidth * z, sh || m.tileheight * z)
+      } else {
+        const iw = sw || m.tilewidth * z
+        const ih = sh || m.tileheight * z
+        hasUnitImage = drawUnitImage(ctx, o.properties, sx + (sw - iw) / 2, sy + (sh - ih) / 2, iw, ih)
       }
 
       ctx.lineWidth = selected ? 2 : 1
       ctx.strokeStyle = col
       if (o.point || (!o.width && !o.height)) {
-        ctx.beginPath()
-        ctx.arc(sx, sy, selected ? 6 : 4, 0, Math.PI * 2)
-        ctx.fillStyle = col
-        ctx.fill()
-        ctx.stroke()
+        if (!hasUnitImage || selected) {
+          ctx.beginPath()
+          ctx.arc(sx, sy, selected ? 6 : 4, 0, Math.PI * 2)
+          ctx.fillStyle = col
+          ctx.fill()
+          ctx.stroke()
+        }
       } else {
         // 仅选中或正在编辑对象时淡填；否则只描边，不遮挡地形
         if (selected || (editingObjects && isActiveGroup)) {
@@ -300,8 +318,8 @@ function drawObjects(ctx: CanvasRenderingContext2D, z: number) {
         }
       }
 
-      // 标签：选中始终显示；未选中仅在放大且编辑对象时显示，减少遮挡
-      const showLabel = selected || (editingObjects && z >= 0.5) || (!editingObjects && z >= 0.8)
+      // 有单位图片时仅选中显示名称，避免文字覆盖相邻单位。
+      const showLabel = selected || (!hasUnitImage && ((editingObjects && z >= 0.5) || (!editingObjects && z >= 0.8)))
       if (showLabel) {
         const label = o.name || o.type || '#' + o.id
         if (label) {
@@ -329,7 +347,10 @@ function drawToolPreview(ctx: CanvasRenderingContext2D, z: number, tw: number, t
     ctx.globalAlpha = 0.55
     if (unitPreset.value.gid) {
       drawTile(ctx, m, unitPreset.value.gid, sx, sy, tw * z, th * z)
-    } else {
+    } else if (!drawUnitImage(ctx, {
+      ...(unitPreset.value.customUnit ? { customUnit: unitPreset.value.customUnit } : { unit: unitPreset.value.unit }),
+      team: unitPreset.value.team,
+    }, sx, sy, tw * z, th * z)) {
       ctx.fillStyle = '#c0f060'
       ctx.fillRect(sx, sy, tw * z, th * z)
     }
@@ -385,7 +406,7 @@ function tick() {
   raf = requestAnimationFrame(tick)
 }
 
-watch([rev, structRev, tool, showGrid, showObjects, selectedObjectId, highlightActiveLayer], requestRedraw)
+watch([rev, structRev, tool, showGrid, showObjects, selectedObjectId, highlightActiveLayer, unitPreset, unitImages], requestRedraw)
 
 // ---------------- 事件 ----------------
 function fitView() {
