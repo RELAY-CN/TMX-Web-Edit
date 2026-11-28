@@ -118,18 +118,21 @@ export const useEditorStore = defineStore('editor', {
         .filter((e) => isObjectGroup(e.group as TmxObjectGroup))
     },
     activeLayer(): TmxLayer | null {
+      void this.structRev
       const m = this.map
       if (!m) return null
       const l = m.layers[this.activeLayerIndex]
       return l && isTileLayer(l) ? l : null
     },
     activeObjectGroup(): TmxObjectGroup | null {
+      void this.structRev
       const m = this.map
       if (!m) return null
       const g = m.layers[this.activeObjectGroupIndex]
       return g && isObjectGroup(g) ? g : null
     },
     selectedObject(): TmxObject | null {
+      void this.structRev
       const g = this.activeObjectGroup
       if (!g) return null
       return g.objects.find((o) => o.id === this.selectedObjectId) ?? null
@@ -186,7 +189,7 @@ export const useEditorStore = defineStore('editor', {
         this.fileName = 'untitled.tmx'
         this.history = []
         this.historyIndex = -1
-        this.dirty = false
+        this.dirty = true
         this.selectedObjectId = -1
         this.pickDefaultLayers()
         this.structRev++
@@ -201,6 +204,11 @@ export const useEditorStore = defineStore('editor', {
     pickDefaultLayers() {
       const m = this.map
       if (!m) return
+      // GID 只在所属地图内有效，切图后不得复用旧图章、剪贴板或未完成笔画。
+      this.stamp = null
+      this.clipboard = null
+      this.unitPreset = null
+      this.strokePatches = []
       // 打开地图默认只激活 Ground 画地形；不预选 Triggers 对象组，
       // 避免右侧面板/对象高亮把注意力拉到触发器层（触发器默认只描边，不铺满遮罩）。
       this.activeLayerIndex = -1
@@ -234,7 +242,19 @@ export const useEditorStore = defineStore('editor', {
     // ---------------- 历史 ----------------
     pushHistory(entry: HistoryEntry) {
       this.history.splice(this.historyIndex + 1)
-      this.history.push(entry)
+      // 图层原地增删/排序后，索引会变化；历史回放必须跟随当前图层对象。
+      const replay = (action: () => void) => {
+        const layer = this.activeLayer
+        const group = this.activeObjectGroup
+        action()
+        const layers = this.map?.layers ?? []
+        this.activeLayerIndex = layer ? layers.indexOf(layer) : -1
+        this.activeObjectGroupIndex = group ? layers.indexOf(group) : -1
+        if (!group || !layers.includes(group) || !group.objects.some((o) => o.id === this.selectedObjectId)) {
+          this.selectedObjectId = -1
+        }
+      }
+      this.history.push({ label: entry.label, undo: () => replay(entry.undo), redo: () => replay(entry.redo) })
       if (this.history.length > 200) this.history.shift()
       this.historyIndex = this.history.length - 1
     },
@@ -883,7 +903,7 @@ export const useEditorStore = defineStore('editor', {
       // 检查是否使用中
       const used = usedGidRange(m, ts)
       if (used) {
-        this.setStatus(`地块集 ${ts.name} 仍被图层使用，无法删除`)
+        this.setStatus(`地块集 ${ts.name} 仍被图层或对象使用，无法删除`)
         return
       }
       m.tilesets.splice(index, 1)
@@ -992,16 +1012,22 @@ function sanitizeFilename(s: string): string {
   return s.replace(/[^\w\u4e00-\u9fa5-]+/g, '_') || 'custom'
 }
 
-/** 判断地块集的 gid 区间是否被任何图层使用 */
+/** 图块层与图块对象共用 GID，任一引用存在时都不能删除地块集。 */
 function usedGidRange(map: TmxMap, ts: TmxTileset): boolean {
   const from = ts.firstgid
   const others = map.tilesets.filter((t) => t !== ts && t.firstgid > ts.firstgid)
   const to = others.length ? Math.min(...others.map((t) => t.firstgid)) : Infinity
   for (const l of map.layers) {
-    if (!isTileLayer(l)) continue
-    for (let i = 0; i < l.data.length; i++) {
-      const g = l.data[i] & 0x1fffffff
-      if (g >= from && g < to) return true
+    if (isTileLayer(l)) {
+      for (let i = 0; i < l.data.length; i++) {
+        const g = l.data[i] & 0x1fffffff
+        if (g >= from && g < to) return true
+      }
+    } else {
+      for (const obj of l.objects) {
+        const g = (obj.gid ?? 0) & 0x1fffffff
+        if (g >= from && g < to) return true
+      }
     }
   }
   return false

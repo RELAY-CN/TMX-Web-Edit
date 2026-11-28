@@ -23,6 +23,23 @@ function numAttr(el: Element, name: string, def = 0): number {
   return Number.isFinite(n) ? n : def
 }
 
+function dimension(el: Element, name: string, def = 0): number {
+  const value = Number(attr(el, name, String(def)))
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`${el.tagName} ${attr(el, 'name')} 的尺寸 ${name} 必须为正整数`)
+  }
+  return value
+}
+
+function parseGid(value: string): number {
+  const text = value.trim()
+  const gid = Number(text)
+  if (!/^\d+$/.test(text) || !Number.isInteger(gid) || gid > 0xffffffff) {
+    throw new Error(`无效的地块 GID: ${text}`)
+  }
+  return gid
+}
+
 /** 收集元素上未被显式建模的属性，保证往返不丢失 */
 function extraAttrs(el: Element, known: string[]): Record<string, string> {
   const out: Record<string, string> = {}
@@ -89,12 +106,23 @@ export function decodeLayerData(dataEl: Element, width: number, height: number):
   const compression = attr(dataEl, 'compression')
   const text = dataEl.textContent ?? ''
   const expected = width * height
+  if (dataEl.getElementsByTagName('chunk').length) {
+    throw new Error('暂不支持无限地图的 chunk 数据，请先在 Tiled 中转换为有限地图')
+  }
+  const checkCount = (actual: number) => {
+    if (actual !== expected) {
+      throw new Error(`图层数据数量不匹配：需要 ${expected} 个地块，实际 ${actual} 个`)
+    }
+  }
+  if (encoding !== 'base64' && compression) {
+    throw new Error(`图层压缩 ${compression} 只能用于 base64 编码`)
+  }
 
   if (encoding === 'csv') {
-    const nums = text.split(',').map((s) => Number(s.trim()) >>> 0)
-    const arr = new Uint32Array(expected)
-    for (let i = 0; i < expected && i < nums.length; i++) arr[i] = nums[i]
-    return arr
+    // 容许 Tiled 常见的尾逗号，但不把缺项、非法数字或溢出值转换为地块 0。
+    const values = text.trim().replace(/,$/, '').split(',')
+    checkCount(values.length)
+    return Uint32Array.from(values.map(parseGid))
   }
 
   if (encoding === 'base64') {
@@ -104,9 +132,9 @@ export function decodeLayerData(dataEl: Element, width: number, height: number):
     else if (compression && compression !== '') {
       throw new Error(`不支持的压缩格式: ${compression}（游戏仅支持 base64 + gzip/zlib/无压缩）`)
     }
+    checkCount(bytes.length / 4)
     const arr = new Uint32Array(expected)
-    const n = Math.min(expected, bytes.length >> 2)
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; i < expected; i++) {
       const o = i * 4
       arr[i] = (bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16) | (bytes[o + 3] << 24)) >>> 0
     }
@@ -114,22 +142,25 @@ export function decodeLayerData(dataEl: Element, width: number, height: number):
   }
 
   // XML <tile gid="..."/> 子元素编码（老版 Tiled）
-  const tiles = Array.from(dataEl.getElementsByTagName('tile'))
-  if (tiles.length) {
-    const arr = new Uint32Array(expected)
-    for (let i = 0; i < Math.min(expected, tiles.length); i++) {
-      arr[i] = numAttr(tiles[i], 'gid', 0) >>> 0
-    }
-    return arr
+  if (!encoding) {
+    const tiles = Array.from(dataEl.children).filter((child) => child.tagName === 'tile')
+    checkCount(tiles.length)
+    return Uint32Array.from(tiles.map((tile) => parseGid(attr(tile, 'gid', '0'))))
   }
   throw new Error(`不支持的图层编码: ${encoding || '(未指定)'}`)
 }
 
 function parseLayer(el: Element): TmxLayer {
-  const width = numAttr(el, 'width')
-  const height = numAttr(el, 'height')
+  const width = dimension(el, 'width')
+  const height = dimension(el, 'height')
   const dataEl = el.getElementsByTagName('data').item(0)
   if (!dataEl) throw new Error(`图层 ${attr(el, 'name')} 缺少 <data> 元素`)
+  let data: Uint32Array
+  try {
+    data = decodeLayerData(dataEl, width, height)
+  } catch (error) {
+    throw new Error(`图层「${attr(el, 'name')}」：${error instanceof Error ? error.message : String(error)}`)
+  }
   return {
     kind: 'tile',
     name: attr(el, 'name'),
@@ -138,12 +169,17 @@ function parseLayer(el: Element): TmxLayer {
     visible: attr(el, 'visible', '1') !== '0',
     opacity: numAttr(el, 'opacity', 1),
     properties: parseProperties(el),
-    data: decodeLayerData(dataEl, width, height),
+    data,
     extraAttrs: extraAttrs(el, ['name', 'width', 'height', 'visible', 'opacity']),
   }
 }
 
 function parseObject(el: Element): TmxObject {
+  // 未建模的形状与外部模板不能静默变成矩形，否则保存会永久丢失原始对象。
+  const unsupported = Array.from(el.children).find((child) => ['polygon', 'polyline', 'text'].includes(child.tagName))
+  if (unsupported || el.hasAttribute('template')) {
+    throw new Error(`对象「${attr(el, 'name') || attr(el, 'id')}」使用暂不支持的 ${unsupported?.tagName ?? 'template'}，请先在 Tiled 中转换为普通矩形对象`)
+  }
   const obj: TmxObject = {
     id: numAttr(el, 'id', 0),
     name: attr(el, 'name'),
@@ -206,16 +242,19 @@ export function parseTmx(xmlText: string, resolveTsx?: ExternalTsxResolver): Tmx
   if (orientation !== 'orthogonal') {
     throw new Error(`游戏仅支持 orthogonal 地图, 当前: ${orientation}`)
   }
+  if (attr(mapEl, 'infinite', '0') !== '0') {
+    throw new Error('暂不支持无限地图，请先在 Tiled 中转换为有限地图')
+  }
 
   const map: TmxMap = {
     version: attr(mapEl, 'version', '1.2'),
     tiledversion: mapEl.getAttribute('tiledversion') ?? undefined,
     orientation: 'orthogonal',
     renderorder: attr(mapEl, 'renderorder', 'right-down'),
-    width: numAttr(mapEl, 'width'),
-    height: numAttr(mapEl, 'height'),
-    tilewidth: numAttr(mapEl, 'tilewidth', 20),
-    tileheight: numAttr(mapEl, 'tileheight', 20),
+    width: dimension(mapEl, 'width'),
+    height: dimension(mapEl, 'height'),
+    tilewidth: dimension(mapEl, 'tilewidth', 20),
+    tileheight: dimension(mapEl, 'tileheight', 20),
     nextobjectid: numAttr(mapEl, 'nextobjectid', 1),
     properties: parseProperties(mapEl),
     tilesets: [],
@@ -266,6 +305,9 @@ export function parseTmx(xmlText: string, resolveTsx?: ExternalTsxResolver): Tmx
       case 'objectgroup':
         map.layers.push(parseObjectGroup(child))
         break
+      case 'group':
+      case 'imagelayer':
+        throw new Error(`暂不支持 ${child.tagName} 图层「${attr(child, 'name')}」，请先在 Tiled 中转换为普通图层后再打开`)
       default:
         break
     }
