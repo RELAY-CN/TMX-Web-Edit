@@ -7,6 +7,7 @@ interface UnitSprite {
   tileset: TmxTileset
   localId: number
   team: string
+  variant: string
 }
 
 export interface UnitPreview extends UnitSprite {
@@ -19,13 +20,20 @@ const atlases = ['units.tsx', 'misc.tsx'].map((source): TmxTileset => ({
 }))
 const sprites = new Map<string, UnitSprite[]>()
 const normalizeTeam = (team: string) => team.toLowerCase() === 'none' ? '-1' : team
+// 游戏 ar 枚举通过 turret.a_(type) 构造这些升级单位，别名仅用于预览匹配。
+const turretVariants: Record<string, string> = {
+  turrett2: 'gunT2',
+  turrett3: 'gunT3',
+  turret_artillery: 'artillery',
+  turret_flamethrower: 'flamethrower',
+}
 
 for (const tileset of atlases) {
   for (const [id, props] of Object.entries(tileset.tileProperties)) {
     if (!props.unit || props.customUnit) continue
     const name = props.unit.toLowerCase()
     const variants = sprites.get(name) ?? []
-    variants.push({ tileset, localId: Number(id), team: normalizeTeam(props.team ?? '') })
+    variants.push({ tileset, localId: Number(id), team: normalizeTeam(props.team ?? ''), variant: props.type ?? '' })
     sprites.set(name, variants)
   }
 }
@@ -33,7 +41,11 @@ for (const tileset of atlases) {
 export function getUnitPreview(properties: TmxProperties): UnitPreview | null {
   // 游戏优先读取 customUnit，不能用同名原版单位冒充模组图像。
   if ('customUnit' in properties || !properties.unit) return null
-  const variants = sprites.get(properties.unit.toLowerCase())
+  const name = properties.unit.toLowerCase()
+  const aliasType = Object.hasOwn(turretVariants, name) ? turretVariants[name] : undefined
+  const type = properties.type ?? aliasType ?? ''
+  // 先匹配形态再匹配队伍，不能为了颜色把升级炮塔或树变体替换成默认形态。
+  const variants = sprites.get(aliasType ? 'turret' : name)?.filter((sprite) => sprite.variant === type)
   if (!variants?.length) return null
   const team = normalizeTeam(properties.team ?? '')
   const exact = variants.find((sprite) => sprite.team === team)

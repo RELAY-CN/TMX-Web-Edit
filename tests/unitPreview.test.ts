@@ -42,6 +42,23 @@ describe('独立单位图集预览', () => {
     expect(getUnitPreview({ unit: 'tank', customUnit: '', team: '0' })).toBeNull()
     expect(getUnitPreview({ spawnUnits: 'tank', team: '0' })).toBeNull()
   })
+
+  it('区分炮塔形态和树的变体，缺失形态不冒充默认图片', () => {
+    const artillery = getUnitPreview({ unit: 'turret', type: 'artillery', team: '1' })!
+    expect(artillery.localId).toBe(253)
+    expect(getUnitPreview({ unit: 'tree', type: '1.3', team: 'none' })!.localId).toBe(13)
+    expect(getUnitPreview({ unit: 'turret', type: 'gunT3', team: '0' })).toBeNull()
+    expect(getUnitPreview({ unit: 'turret', team: '1' })!.localId).toBe(52)
+  })
+
+  it.each([
+    ['turretT2', 'gunT2', 256],
+    ['turret_artillery', 'artillery', 257],
+    ['turret_flamethrower', 'flamethrower', 258],
+  ])('按游戏定义解析炮塔别名 %s', (unit, type, id) => {
+    expect(getUnitPreview({ unit, team: '0' })!.localId).toBe(id)
+    expect(getUnitPreview({ unit, team: '0' })).toEqual(getUnitPreview({ unit: 'turret', type, team: '0' }))
+  })
 })
 
 describe('单位保存与重开', () => {
