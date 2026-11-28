@@ -1,15 +1,16 @@
 <script setup lang="ts">
 /**
- * 单位摆放面板：从内置单位列表或 units.tsx 地块集选取单位，
+ * 单位摆放面板：从内置单位列表选取单位，
  * 切换到 unit 工具后在画布点击放置（写入 UnitObjects 对象组）。
  */
 import { computed, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useEditorStore } from '@/stores/editor'
 import { BUILTIN_UNITS } from '@/game/units'
+import UnitThumbnail from './UnitThumbnail.vue'
 
 const store = useEditorStore()
-const { structRev, placeTeam, unitPreset, tool } = storeToRefs(store)
+const { placeTeam, unitPreset, tool } = storeToRefs(store)
 
 const filter = ref('')
 const category = ref<string>('全部')
@@ -28,29 +29,11 @@ const filtered = computed(() => {
   })
 })
 
-/** 从地图中的 units 地块集提取带 unit 属性的 tile → gid 映射 */
-const unitGidMap = computed(() => {
-  void structRev.value
-  const m = store.map
-  const map = new Map<string, number>()
-  if (!m) return map
-  for (const ts of m.tilesets) {
-    for (const [id, props] of Object.entries(ts.tileProperties)) {
-      const unit = props.unit || props.customUnit
-      if (!unit) continue
-      // 同名取第一个
-      if (!map.has(unit)) map.set(unit, ts.firstgid + Number(id))
-    }
-  }
-  return map
-})
-
 function pick(name: string) {
-  const gid = unitGidMap.value.get(name)
+  // 图片只是编辑器预览；不把图集 gid 写进游戏单位对象。
   store.setUnitPreset({
     unit: name,
     team: placeTeam.value,
-    gid,
   })
 }
 
@@ -74,7 +57,7 @@ function isActive(name: string) {
           <option value="none">none 中立</option>
         </select>
       </div>
-      <input v-model="filter" placeholder="搜索单位…" />
+      <input v-model="filter" placeholder="搜索单位…" aria-label="搜索单位" />
       <div class="cats">
         <button
           v-for="c in categories"
@@ -92,17 +75,19 @@ function isActive(name: string) {
         :key="u.name"
         class="unit-item"
         :class="{ active: isActive(u.name) }"
+        :aria-pressed="isActive(u.name)"
         :title="u.name"
         @click="pick(u.name)"
       >
-        <span class="cat">{{ u.category }}</span>
-        <span class="label">{{ u.label }}</span>
-        <code class="name">{{ u.name }}</code>
-        <span v-if="unitGidMap.has(u.name)" class="has-gid" title="地图中有对应地块预览">▣</span>
+        <UnitThumbnail :properties="{ unit: u.name, team: placeTeam }" />
+        <span class="unit-info">
+          <span class="label">{{ u.label }} <span class="cat">{{ u.category }}</span></span>
+          <code class="name">{{ u.name }}</code>
+        </span>
       </button>
       <div v-if="!filtered.length" class="empty">无匹配单位</div>
     </div>
-    <p class="footer-hint">选中后在画布点击放置；对象默认写入 UnitObjects，游戏按 unit/customUnit + team 读取</p>
+    <p class="footer-hint">选中后点击地图放置。部分队伍共用示意图，实际归属以队伍属性为准；无预览的单位仍可放置。</p>
   </div>
 </template>
 
@@ -147,12 +132,13 @@ function isActive(name: string) {
   text-align: left;
   margin-bottom: 1px;
   padding: 4px 6px;
-  min-height: 28px;
+  min-height: 48px;
 }
+.unit-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .unit-item .cat {
   font-size: 10px;
   color: var(--text-dim);
-  min-width: 28px;
+  margin-left: 4px;
 }
 .unit-item .label {
   flex: 1;
@@ -163,10 +149,9 @@ function isActive(name: string) {
 .unit-item .name {
   font-size: 10px;
   color: var(--accent);
-}
-.has-gid {
-  color: var(--ok);
-  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .empty {
   color: var(--text-dim);
