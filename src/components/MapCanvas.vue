@@ -284,14 +284,21 @@ function drawObjects(ctx: CanvasRenderingContext2D, z: number) {
       const selected = isActiveGroup && o.id === selectedObjectId.value
 
       let hasUnitImage = false
-      // 已有 gid 的对象保持 TMX 图块锚点；按名称单位使用游戏读取的矩形中心。
-      if (o.gid) {
-        // TMX 对象锚点为左下角
-        drawTile(ctx, m, o.gid, sx, sy - (o.height || m.tileheight) * z, sw || m.tilewidth * z, sh || m.tileheight * z)
-      } else {
+      const isGameUnit = 'unit' in o.properties || 'customUnit' in o.properties
+      if (isGameUnit) {
         const iw = sw || m.tilewidth * z
         const ih = sh || m.tileheight * z
-        hasUnitImage = drawUnitImage(ctx, o.properties, sx + (sw - iw) / 2, sy + (sh - ih) / 2, iw, ih)
+        const ix = sx + (sw - iw) / 2
+        const iy = sy + (sh - ih) / 2
+        // 游戏导出的单位即使带 gid 也使用矩形中心；生成形态与队伍以属性为准。
+        hasUnitImage = drawUnitImage(ctx, o.properties, ix, iy, iw, ih)
+        if (!hasUnitImage && o.gid) {
+          drawTile(ctx, m, o.gid, ix, iy, iw, ih)
+          hasUnitImage = !!findTs(o.gid)?.bitmap
+        }
+      } else if (o.gid) {
+        // 无单位属性的普通 TMX 图块仍使用左下角锚点。
+        drawTile(ctx, m, o.gid, sx, sy - (o.height || m.tileheight) * z, sw || m.tilewidth * z, sh || m.tileheight * z)
       }
 
       ctx.lineWidth = selected ? 2 : 1
