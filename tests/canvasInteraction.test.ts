@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, type App } from 'vue'
+import { createApp, nextTick, type App } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import MapCanvas from '@/components/MapCanvas.vue'
 import { useEditorStore } from '@/stores/editor'
@@ -92,5 +92,89 @@ describe('画布操作保护', () => {
     expect(store.tool).toBe('brush')
     key('KeyE', { isComposing: true })
     expect(store.tool).toBe('brush')
+  })
+
+  function unit(visible = true) {
+    store.mapRef = parseTmx(`<map orientation="orthogonal" width="2" height="1" tilewidth="20" tileheight="20"><objectgroup name="UnitObjects"><object id="1" x="3" y="0" width="20" height="20" visible="${visible ? 1 : 0}"><properties><property name="unit" value="tank"/><property name="team" value="0"/></properties></object></objectgroup></map>`)
+    store.tool = 'object'
+  }
+
+  it('隐藏对象和关闭对象显示时不能点击选中', async () => {
+    unit(false)
+    await nextTick()
+    click()
+    expect(store.selectedObjectId).toBe(-1)
+    unit()
+    store.showObjects = false
+    await nextTick()
+    click()
+    expect(store.selectedObjectId).toBe(-1)
+  })
+
+  it('右键不拖动对象，左键微小抖动不吸附或污染历史', async () => {
+    unit()
+    await nextTick()
+    const move = () => canvas.dispatchEvent(new MouseEvent('mousemove', { clientX: 51, clientY: 50 }))
+    canvas.dispatchEvent(new MouseEvent('mousedown', { button: 2, clientX: 50, clientY: 50 }))
+    move()
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 2 }))
+    expect(store.canUndo).toBe(false)
+    store.dirty = false
+    canvas.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 50, clientY: 50 }))
+    move()
+    window.dispatchEvent(new MouseEvent('mouseup'))
+    expect(store.selectedObject?.x).toBe(3)
+    expect(store.canUndo).toBe(false)
+    expect(store.dirty).toBe(false)
+  })
+
+  it('拖动途中撤销提交本次拖动，松手不重写历史', async () => {
+    unit()
+    await nextTick()
+    canvas.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 50, clientY: 50 }))
+    canvas.dispatchEvent(new MouseEvent('mousemove', { clientX: 100, clientY: 50 }))
+    expect(store.selectedObject!.x).not.toBe(3)
+    key('KeyZ', { ctrlKey: true })
+    expect(store.selectedObject!.x).toBe(3)
+    window.dispatchEvent(new MouseEvent('mouseup'))
+    expect(store.canRedo).toBe(true)
+    store.redo()
+    expect(store.selectedObject!.x).toBe(10)
+  })
+
+  it('拖动途中按 Ctrl 仍能切换到像素吸附，不提前结束拖动', async () => {
+    unit()
+    await nextTick()
+    canvas.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 50, clientY: 50 }))
+    key('ControlLeft', { ctrlKey: true })
+    canvas.dispatchEvent(new MouseEvent('mousemove', { clientX: 69, clientY: 50, ctrlKey: true }))
+    window.dispatchEvent(new MouseEvent('mouseup'))
+    expect(store.selectedObject!.x).toBe(7)
+    store.undo()
+    expect(store.selectedObject!.x).toBe(3)
+  })
+
+  it('普通图块按图片位置命中，缩放右下角保持左上角不动', async () => {
+    store.mapRef = parseTmx('<map orientation="orthogonal" width="2" height="1" tilewidth="20" tileheight="20"><objectgroup name="Objects"><object id="1" gid="1" x="0" y="10" width="10" height="10"/></objectgroup></map>')
+    store.tool = 'object'
+    await nextTick()
+    canvas.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 30, clientY: 25 }))
+    window.dispatchEvent(new MouseEvent('mouseup'))
+    expect(store.selectedObjectId).toBe(1)
+    canvas.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 52.5, clientY: 50 }))
+    canvas.dispatchEvent(new MouseEvent('mousemove', { clientX: 100, clientY: 97.5 }))
+    window.dispatchEvent(new MouseEvent('mouseup'))
+    expect(store.selectedObject).toMatchObject({ x: 0, y: 20, width: 20, height: 20 })
+    store.undo()
+    expect(store.selectedObject).toMatchObject({ x: 0, y: 10, width: 10, height: 10 })
+  })
+
+  it('点状单位按完整预览范围命中', async () => {
+    store.mapRef = parseTmx('<map orientation="orthogonal" width="2" height="1" tilewidth="20" tileheight="20"><objectgroup name="UnitObjects"><object id="1" x="20" y="10"><point/><properties><property name="unit" value="tank"/></properties></object></objectgroup></map>')
+    store.tool = 'object'
+    await nextTick()
+    canvas.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 65, clientY: 25 }))
+    window.dispatchEvent(new MouseEvent('mouseup'))
+    expect(store.selectedObjectId).toBe(1)
   })
 })

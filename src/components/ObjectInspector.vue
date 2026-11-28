@@ -17,6 +17,7 @@ import { BUILTIN_UNITS } from '@/game/units'
 import { isObjectGroup } from '@/tmx/types'
 import UnitPicker, { type PickedUnit } from '@/components/UnitPicker.vue'
 import { parseSpawnUnits, serializeSpawnUnits } from '@/game/spawnUnits'
+import { isUnitObject } from '@/render/objectGeometry'
 
 const store = useEditorStore()
 const { structRev, rev } = storeToRefs(store)
@@ -30,12 +31,12 @@ const obj = computed(() => {
 const typeDef = computed(() => {
   const o = obj.value
   if (!o) return undefined
-  return getObjectTypeDef(o.type, o.name)
+  return getObjectTypeDef(isUnitObject(o) ? 'unit' : o.type, o.name)
 })
 
 const isTrigger = computed(() => {
   const o = obj.value
-  return !!o && MISSION_TRIGGER_TYPES.has(o.type)
+  return !!o && !isUnitObject(o) && MISSION_TRIGGER_TYPES.has(o.type)
 })
 
 /** 展示的 schema 字段（类型字段 + 通用触发器字段） */
@@ -43,6 +44,7 @@ const schemaFields = computed<FieldDef[]>(() => {
   const def = typeDef.value
   const fields: FieldDef[] = []
   if (def) fields.push(...def.fields)
+  if (obj.value && isUnitObject(obj.value)) fields.push({ key: 'team', type: 'team', label: '所属队伍' })
   if (isTrigger.value) fields.push(...COMMON_TRIGGER_FIELDS)
   return fields
 })
@@ -55,11 +57,20 @@ const extraProps = computed(() => {
   return Object.keys(o.properties).filter((k) => !known.has(k))
 })
 
-function setGeom(key: 'x' | 'y' | 'width' | 'height' | 'rotation', v: string) {
+function setGeom(key: 'x' | 'y' | 'width' | 'height' | 'rotation', input: HTMLInputElement) {
   const o = obj.value
   if (!o) return
+  const v = input.value
+  if (key === 'rotation' && v.trim() === '') {
+    store.updateObject(store.activeObjectGroupIndex, o.id, mut => { delete mut.rotation }, '清除对象朝向')
+    return
+  }
   const num = Number(v)
-  if (!Number.isFinite(num)) return
+  if (!v.trim() || !Number.isFinite(num) || ((key === 'width' || key === 'height') && num < 0)) {
+    store.setStatus('几何数值必须为有效数字，宽高不能为负数')
+    input.value = String(o[key] ?? '')
+    return
+  }
   store.updateObject(store.activeObjectGroupIndex, o.id, (mut) => {
     ;(mut as never as Record<string, number>)[key] = num
   }, '编辑对象几何')
@@ -219,21 +230,31 @@ function fieldVisible(f: FieldDef): boolean {
         <div class="grid4">
           <div class="form-row">
             <label>X</label>
-            <input type="number" :value="obj.x" @change="setGeom('x', ($event.target as HTMLInputElement).value)" />
+            <input type="number" aria-label="X" :value="obj.x" @change="setGeom('x', $event.target as HTMLInputElement)" />
           </div>
           <div class="form-row">
             <label>Y</label>
-            <input type="number" :value="obj.y" @change="setGeom('y', ($event.target as HTMLInputElement).value)" />
+            <input type="number" aria-label="Y" :value="obj.y" @change="setGeom('y', $event.target as HTMLInputElement)" />
           </div>
           <div class="form-row">
             <label>宽</label>
-            <input type="number" :value="obj.width" @change="setGeom('width', ($event.target as HTMLInputElement).value)" />
+            <input type="number" aria-label="宽" min="0" :value="obj.width" @change="setGeom('width', $event.target as HTMLInputElement)" />
           </div>
           <div class="form-row">
             <label>高</label>
-            <input type="number" :value="obj.height" @change="setGeom('height', ($event.target as HTMLInputElement).value)" />
+            <input type="number" aria-label="高" min="0" :value="obj.height" @change="setGeom('height', $event.target as HTMLInputElement)" />
           </div>
         </div>
+        <div v-if="isUnitObject(obj)" class="form-row">
+          <label for="unit-rotation">朝向（度）</label>
+          <input id="unit-rotation" type="number" :value="obj.rotation ?? ''" placeholder="未设置"
+            @change="setGeom('rotation', $event.target as HTMLInputElement)" />
+        </div>
+        <p v-if="isUnitObject(obj)" class="hint">移动单位：0 朝上、90 朝右；留空按游戏默认朝右。随机朝向在游戏中决定。</p>
+        <label class="check">
+          <input type="checkbox" :checked="obj.visible" @change="store.updateObject(store.activeObjectGroupIndex, obj.id, o => { o.visible = ($event.target as HTMLInputElement).checked }, '切换对象显示')" />
+          在编辑器中显示
+        </label>
         <p v-if="typeDef && typeDef.desc" class="desc">{{ typeDef.desc }}</p>
       </div>
 
@@ -246,10 +267,11 @@ function fieldVisible(f: FieldDef): boolean {
         </div>
         <template v-for="f in schemaFields" :key="f.key">
           <div v-if="fieldVisible(f)" class="form-row">
-            <label :title="f.desc">{{ f.label }} <code>{{ f.key }}</code></label>
+            <label :for="'object-field-' + f.key" :title="f.desc">{{ f.label }} <code>{{ f.key }}</code></label>
 
             <select
               v-if="f.type === 'enum'"
+              :id="'object-field-' + f.key"
               :value="obj.properties[f.key] ?? ''"
               @change="setProp(f.key, ($event.target as HTMLSelectElement).value)"
             >
@@ -258,6 +280,7 @@ function fieldVisible(f: FieldDef): boolean {
 
             <select
               v-else-if="f.type === 'team'"
+              :id="'object-field-' + f.key"
               :value="obj.properties[f.key] ?? ''"
               @change="setProp(f.key, ($event.target as HTMLSelectElement).value)"
             >
@@ -267,10 +290,11 @@ function fieldVisible(f: FieldDef): boolean {
             <label v-else-if="f.type === 'bool'" class="check">
               <input
                 type="checkbox"
-                :checked="obj.properties[f.key] === 'true'"
+                :id="'object-field-' + f.key"
+                :checked="f.key === 'randomRotate' ? f.key in obj.properties : obj.properties[f.key] === 'true'"
                 @change="setProp(f.key, ($event.target as HTMLInputElement).checked)"
               />
-              <span>{{ obj.properties[f.key] === 'true' ? 'true' : '未设置' }}</span>
+              <span>{{ f.key === 'randomRotate' ? (f.key in obj.properties ? '已启用' : '未设置') : (obj.properties[f.key] === 'true' ? 'true' : '未设置') }}</span>
             </label>
 
             <div v-else-if="f.type === 'unitlist'" class="unitlist-field">
@@ -281,6 +305,7 @@ function fieldVisible(f: FieldDef): boolean {
               />
               <textarea
                 class="unitlist-raw"
+                :id="'object-field-' + f.key"
                 :value="obj.properties[f.key] ?? ''"
                 :placeholder="f.placeholder"
                 rows="2"
@@ -291,6 +316,7 @@ function fieldVisible(f: FieldDef): boolean {
 
             <textarea
               v-else-if="f.type === 'text'"
+              :id="'object-field-' + f.key"
               :value="obj.properties[f.key] ?? ''"
               :placeholder="f.placeholder"
               rows="2"
@@ -299,6 +325,7 @@ function fieldVisible(f: FieldDef): boolean {
 
             <template v-else-if="f.type === 'unit'">
               <input
+                :id="'object-field-' + f.key"
                 :value="obj.properties[f.key] ?? ''"
                 list="builtin-units"
                 :placeholder="f.placeholder ?? '单位名'"
@@ -320,6 +347,7 @@ function fieldVisible(f: FieldDef): boolean {
 
             <template v-else-if="f.type === 'pointid'">
               <input
+                :id="'object-field-' + f.key"
                 :value="obj.properties[f.key] ?? ''"
                 list="point-names"
                 placeholder="point 对象名称"
@@ -329,6 +357,7 @@ function fieldVisible(f: FieldDef): boolean {
 
             <template v-else-if="f.type === 'idlist'">
               <input
+                :id="'object-field-' + f.key"
                 :value="obj.properties[f.key] ?? ''"
                 list="trigger-ids"
                 placeholder="id1,id2"
@@ -338,6 +367,7 @@ function fieldVisible(f: FieldDef): boolean {
 
             <input
               v-else
+              :id="'object-field-' + f.key"
               :value="obj.properties[f.key] ?? ''"
               :placeholder="f.placeholder ?? (f.type === 'time' ? '如 5s / 500ms' : f.type === 'color' ? '如 #ff0000 / red' : '')"
               @change="setProp(f.key, ($event.target as HTMLInputElement).value)"

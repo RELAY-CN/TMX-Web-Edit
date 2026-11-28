@@ -180,15 +180,25 @@ function parseObject(el: Element): TmxObject {
   if (unsupported || el.hasAttribute('template')) {
     throw new Error(`对象「${attr(el, 'name') || attr(el, 'id')}」使用暂不支持的 ${unsupported?.tagName ?? 'template'}，请先在 Tiled 中转换为普通矩形对象`)
   }
+  // 损坏的几何不能静默回退为 0，否则保存会把单位移动到错误位置。
+  const geometry = (name: string): number => {
+    const raw = el.getAttribute(name)
+    if (raw === null) return 0
+    const value = Number(raw)
+    if (!raw.trim() || !Number.isFinite(value) || (['width', 'height'].includes(name) && value < 0)) {
+      throw new Error(`对象「${attr(el, 'name') || attr(el, 'id')}」的 ${name} 无效: ${raw}`)
+    }
+    return value
+  }
   const obj: TmxObject = {
     id: numAttr(el, 'id', 0),
     name: attr(el, 'name'),
     type: attr(el, 'type') || attr(el, 'class'),
-    x: numAttr(el, 'x', 0),
-    y: numAttr(el, 'y', 0),
-    width: numAttr(el, 'width', 0),
-    height: numAttr(el, 'height', 0),
-    rotation: numAttr(el, 'rotation', 0),
+    x: geometry('x'),
+    y: geometry('y'),
+    width: geometry('width'),
+    height: geometry('height'),
+    rotation: el.hasAttribute('rotation') ? geometry('rotation') : undefined,
     visible: attr(el, 'visible', '1') !== '0',
     properties: parseProperties(el),
     extraAttrs: extraAttrs(el, [
@@ -196,7 +206,7 @@ function parseObject(el: Element): TmxObject {
     ]),
   }
   const gid = el.getAttribute('gid')
-  if (gid !== null) obj.gid = Number(gid) >>> 0
+  if (gid !== null) obj.gid = parseGid(gid)
   if (el.getElementsByTagName('point').length) obj.point = true
   if (el.getElementsByTagName('ellipse').length) obj.ellipse = true
   return obj

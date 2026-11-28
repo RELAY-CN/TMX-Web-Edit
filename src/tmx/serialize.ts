@@ -155,7 +155,7 @@ function writeObject(x: Xml, obj: TmxObject) {
   attrs.push(`x="${fmtNum(obj.x)}"`, `y="${fmtNum(obj.y)}"`)
   if (obj.width) attrs.push(`width="${fmtNum(obj.width)}"`)
   if (obj.height) attrs.push(`height="${fmtNum(obj.height)}"`)
-  if (obj.rotation) attrs.push(`rotation="${fmtNum(obj.rotation)}"`)
+  if (obj.rotation !== undefined) attrs.push(`rotation="${fmtNum(obj.rotation)}"`)
   if (!obj.visible) attrs.push('visible="0"')
   const extra = extraAttrString(obj.extraAttrs)
 

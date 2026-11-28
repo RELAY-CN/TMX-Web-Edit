@@ -12,8 +12,9 @@ import { FLIP_D, FLIP_H, FLIP_V, isObjectGroup, isTileLayer, rawGid } from '@/tm
 import type { TmxObject, TmxProperties, TmxTileset } from '@/tmx/types'
 import { tileSourceRect } from '@/tmx/images'
 import { gidColor } from '@/render/avgColor'
+import { isUnitObject, objectBounds } from '@/render/objectGeometry'
 import { objectColor } from '@/game/triggers'
-import { getUnitPreview, useUnitPreviewImages } from '@/game/unitPreview'
+import { getUnitPreview, unitPreviewRotation, unitTileMatches, useUnitPreviewImages } from '@/game/unitPreview'
 import Minimap from '@/components/Minimap.vue'
 
 const store = useEditorStore()
@@ -48,6 +49,7 @@ let paintButton = 0
 let rectStart: { x: number; y: number } | null = null
 const rectPreview = ref<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
 const hoverTile = ref<{ x: number; y: number } | null>(null)
+let hoverScreen: { x: number; y: number } | null = null
 
 // 对象拖拽
 type DragMode = 'move' | 'resize-se' | null
@@ -61,6 +63,8 @@ let objDrag: {
   origY: number
   origW: number
   origH: number
+  bottomAnchored: boolean
+  moved: boolean
 } | null = null
 
 function screenToWorld(sx: number, sy: number) {
@@ -258,12 +262,27 @@ function drawTile(
   ctx.restore()
 }
 
-function drawUnitImage(ctx: CanvasRenderingContext2D, properties: TmxProperties, x: number, y: number, w: number, h: number): boolean {
+function drawUnitImage(ctx: CanvasRenderingContext2D, properties: TmxProperties, x: number, y: number, w: number, h: number, rotation = 0): boolean {
   const preview = getUnitPreview(properties)
   const bitmap = preview && unitImages.value[preview.tileset.image]
   if (!preview || !bitmap) return false
   const src = tileSourceRect(preview.tileset, preview.localId)
-  ctx.drawImage(bitmap, src.x, src.y, src.w, src.h, x, y, w, h)
+  // 保持原图宽高比，并让旋转后的图像仍落在对象边界内。
+  const angle = rotation * Math.PI / 180
+  const c = Math.abs(Math.cos(angle))
+  const s = Math.abs(Math.sin(angle))
+  const scale = Math.min(w / (src.w * c + src.h * s), h / (src.w * s + src.h * c))
+  const iw = src.w * scale
+  const ih = src.h * scale
+  if (rotation % 360 === 0) {
+    ctx.drawImage(bitmap, src.x, src.y, src.w, src.h, x + (w - iw) / 2, y + (h - ih) / 2, iw, ih)
+  } else {
+    ctx.save()
+    ctx.translate(x + w / 2, y + h / 2)
+    ctx.rotate(angle)
+    ctx.drawImage(bitmap, src.x, src.y, src.w, src.h, -iw / 2, -ih / 2, iw, ih)
+    ctx.restore()
+  }
   return true
 }
 
@@ -273,37 +292,41 @@ function drawObjects(ctx: CanvasRenderingContext2D, z: number) {
   const editingObjects = tool.value === 'object' || tool.value === 'unit'
   for (let gi = 0; gi < m.layers.length; gi++) {
     const item = m.layers[gi]
-    if (!isObjectGroup(item) || !item.visible) continue
+    if (!isObjectGroup(item) || !item.visible || item.opacity <= 0) continue
+    ctx.globalAlpha = item.opacity
     const isActiveGroup = gi === store.activeObjectGroupIndex
     for (const o of item.objects) {
-      const sx = (o.x - view.x) * z
-      const sy = (o.y - view.y) * z
-      const sw = o.width * z
-      const sh = o.height * z
+      if (!o.visible) continue
+      const bounds = objectBounds(o, m)
+      const sx = (bounds.x - view.x) * z
+      const sy = (bounds.y - view.y) * z
+      const sw = bounds.w * z
+      const sh = bounds.h * z
       const col = objectColor(o.type, o.name)
       const selected = isActiveGroup && o.id === selectedObjectId.value
 
       let hasUnitImage = false
-      const isGameUnit = 'unit' in o.properties || 'customUnit' in o.properties
+      const isGameUnit = isUnitObject(o)
       if (isGameUnit) {
-        const iw = sw || m.tilewidth * z
-        const ih = sh || m.tileheight * z
-        const ix = sx + (sw - iw) / 2
-        const iy = sy + (sh - ih) / 2
         // 游戏导出的单位即使带 gid 也使用矩形中心；生成形态与队伍以属性为准。
-        hasUnitImage = drawUnitImage(ctx, o.properties, ix, iy, iw, ih)
-        if (!hasUnitImage && o.gid) {
-          drawTile(ctx, m, o.gid, ix, iy, iw, ih)
-          hasUnitImage = !!findTs(o.gid)?.bitmap
+        const preview = getUnitPreview(o.properties)
+        hasUnitImage = drawUnitImage(ctx, o.properties, sx, sy, sw, sh, unitPreviewRotation(o))
+        if (!preview && o.gid) {
+          const ts = findTs(o.gid)
+          const local = ts ? rawGid(o.gid) - ts.firstgid : -1
+          if (ts?.bitmap && local >= 0 && local < ts.tilecount && unitTileMatches(o.properties, ts.tileProperties[local] ?? {})) {
+            drawTile(ctx, m, o.gid, sx, sy, sw, sh)
+            hasUnitImage = true
+          }
         }
       } else if (o.gid) {
         // 无单位属性的普通 TMX 图块仍使用左下角锚点。
-        drawTile(ctx, m, o.gid, sx, sy - (o.height || m.tileheight) * z, sw || m.tilewidth * z, sh || m.tileheight * z)
+        drawTile(ctx, m, o.gid, sx, sy, sw, sh)
       }
 
       ctx.lineWidth = selected ? 2 : 1
       ctx.strokeStyle = col
-      if (o.point || (!o.width && !o.height)) {
+      if (!isGameUnit && !o.gid && (o.point || (!o.width && !o.height))) {
         if (!hasUnitImage || selected) {
           ctx.beginPath()
           ctx.arc(sx, sy, selected ? 6 : 4, 0, Math.PI * 2)
@@ -318,7 +341,7 @@ function drawObjects(ctx: CanvasRenderingContext2D, z: number) {
           ctx.fillRect(sx, sy, sw, sh)
         }
         ctx.strokeRect(sx + 0.5, sy + 0.5, sw, sh)
-        if (selected) {
+        if (selected && o.width > 0 && o.height > 0) {
           // 右下角缩放手柄
           ctx.fillStyle = col
           ctx.fillRect(sx + sw - 4, sy + sh - 4, 8, 8)
@@ -328,7 +351,9 @@ function drawObjects(ctx: CanvasRenderingContext2D, z: number) {
       // 有单位图片时仅选中显示名称，避免文字覆盖相邻单位。
       const showLabel = selected || (!hasUnitImage && ((editingObjects && z >= 0.5) || (!editingObjects && z >= 0.8)))
       if (showLabel) {
-        const label = o.name || o.type || '#' + o.id
+        const label = isGameUnit
+          ? `${o.properties.customUnit ?? o.properties.unit} (t:${o.properties.team ?? '?'})`
+          : o.name || o.type || '#' + o.id
         if (label) {
           ctx.font = '11px "Segoe UI", sans-serif'
           const tm = ctx.measureText(label)
@@ -339,6 +364,7 @@ function drawObjects(ctx: CanvasRenderingContext2D, z: number) {
         }
       }
     }
+    ctx.globalAlpha = 1
   }
 }
 
@@ -349,6 +375,7 @@ function drawToolPreview(ctx: CanvasRenderingContext2D, z: number, tw: number, t
   if (!hov) return
   const m = store.map!
   if (t === 'unit' && unitPreset.value) {
+    if (!showObjects.value || hov.x < 0 || hov.y < 0 || hov.x >= m.width || hov.y >= m.height) return
     const sx = (hov.x * tw - view.x) * z
     const sy = (hov.y * th - view.y) * z
     ctx.globalAlpha = 0.55
@@ -414,6 +441,12 @@ function tick() {
 }
 
 watch([rev, structRev, tool, showGrid, showObjects, selectedObjectId, highlightActiveLayer, unitPreset, unitImages], requestRedraw)
+watch(() => [view.x, view.y, view.zoom], () => {
+  if (hoverScreen) {
+    const world = screenToWorld(hoverScreen.x, hoverScreen.y)
+    hoverTile.value = worldToTile(world.x, world.y)
+  }
+})
 
 // ---------------- 事件 ----------------
 function fitView() {
@@ -466,13 +499,15 @@ function onWheel(e: WheelEvent) {
   const after = screenToWorld(pos.x, pos.y)
   view.x += before.x - after.x
   view.y += before.y - after.y
+  hoverScreen = pos
+  hoverTile.value = worldToTile(before.x, before.y)
   zoomText.value = Math.round(view.zoom * 100) + '%'
   requestRedraw()
 }
 
 function hitTestObject(wx: number, wy: number): { groupIndex: number; obj: TmxObject; onHandle: boolean } | null {
   const m = store.map
-  if (!m) return null
+  if (!m || !showObjects.value) return null
   // 后画的在上层，倒序检测；优先当前激活组
   const order: number[] = []
   for (let i = m.layers.length - 1; i >= 0; i--) order.push(i)
@@ -480,18 +515,21 @@ function hitTestObject(wx: number, wy: number): { groupIndex: number; obj: TmxOb
   const tol = 6 / view.zoom
   for (const gi of order) {
     const item = m.layers[gi]
-    if (!isObjectGroup(item) || !item.visible) continue
+    if (!isObjectGroup(item) || !item.visible || item.opacity <= 0) continue
     for (let oi = item.objects.length - 1; oi >= 0; oi--) {
       const o = item.objects[oi]
-      if (o.point || (!o.width && !o.height)) {
+      if (!o.visible) continue
+      const bounds = objectBounds(o, m)
+      if (!isUnitObject(o) && !o.gid && (o.point || (!o.width && !o.height))) {
         if (Math.abs(wx - o.x) <= tol && Math.abs(wy - o.y) <= tol) {
           return { groupIndex: gi, obj: o, onHandle: false }
         }
       } else {
         const onHandle =
-          wx >= o.x + o.width - tol && wx <= o.x + o.width + tol &&
-          wy >= o.y + o.height - tol && wy <= o.y + o.height + tol
-        if (onHandle || (wx >= o.x && wx <= o.x + o.width && wy >= o.y && wy <= o.y + o.height)) {
+          gi === store.activeObjectGroupIndex && o.id === selectedObjectId.value && o.width > 0 && o.height > 0 &&
+          wx >= bounds.x + bounds.w - tol && wx <= bounds.x + bounds.w + tol &&
+          wy >= bounds.y + bounds.h - tol && wy <= bounds.y + bounds.h + tol
+        if (onHandle || (wx >= bounds.x && wx <= bounds.x + bounds.w && wy >= bounds.y && wy <= bounds.y + bounds.h)) {
           return { groupIndex: gi, obj: o, onHandle }
         }
       }
@@ -537,6 +575,7 @@ function onMouseDown(e: MouseEvent) {
   }
 
   if (tool.value === 'object') {
+    if (e.button !== 0) return
     const hit = hitTestObject(world.x, world.y)
     if (hit) {
       store.activeObjectGroupIndex = hit.groupIndex
@@ -551,6 +590,8 @@ function onMouseDown(e: MouseEvent) {
         origY: hit.obj.y,
         origW: hit.obj.width,
         origH: hit.obj.height,
+        bottomAnchored: !!hit.obj.gid && !isUnitObject(hit.obj),
+        moved: false,
       }
     } else {
       store.selectedObjectId = -1
@@ -592,7 +633,9 @@ function onMouseDown(e: MouseEvent) {
 }
 
 function onMouseMove(e: MouseEvent) {
+  if (store.loading) return
   const pos = canvasPos(e)
+  hoverScreen = pos
   const world = screenToWorld(pos.x, pos.y)
   const tile = worldToTile(world.x, world.y)
   hoverTile.value = tile
@@ -600,23 +643,33 @@ function onMouseMove(e: MouseEvent) {
   if (panning) {
     view.x = panStart.vx - (e.clientX - panStart.x) / view.zoom
     view.y = panStart.vy - (e.clientY - panStart.y) / view.zoom
+    const after = screenToWorld(pos.x, pos.y)
+    hoverTile.value = worldToTile(after.x, after.y)
     requestRedraw()
     return
   }
   if (objDrag) {
     const dx = world.x - objDrag.startX
     const dy = world.y - objDrag.startY
-    const snap = e.ctrlKey ? 1 : store.map!.tilewidth / 2
-    const rnd = (v: number) => Math.round(v / snap) * snap
+    // 先越过屏幕像素阈值，避免点选时的轻微抖动触发网格吸附。
+    if (!objDrag.moved && Math.hypot(dx, dy) * view.zoom < 3) return
+    objDrag.moved = true
+    const snapX = e.ctrlKey ? 1 : store.map!.tilewidth / 2
+    const snapY = e.ctrlKey ? 1 : store.map!.tileheight / 2
+    const rndX = (v: number) => Math.round(v / snapX) * snapX
+    const rndY = (v: number) => Math.round(v / snapY) * snapY
     if (objDrag.mode === 'move') {
       store.nudgeObject(objDrag.groupIndex, objDrag.id, {
-        x: rnd(objDrag.origX + dx),
-        y: rnd(objDrag.origY + dy),
+        x: rndX(objDrag.origX + dx),
+        y: rndY(objDrag.origY + dy),
       })
     } else if (objDrag.mode === 'resize-se') {
+      const height = Math.max(0, rndY(objDrag.origH + dy))
       store.nudgeObject(objDrag.groupIndex, objDrag.id, {
-        width: Math.max(0, rnd(objDrag.origW + dx)),
-        height: Math.max(0, rnd(objDrag.origH + dy)),
+        width: Math.max(0, rndX(objDrag.origW + dx)),
+        height,
+        // TMX 图块的 y 是下边缘；缩放右下角时同步锚点以固定上边缘。
+        y: objDrag.bottomAnchored ? objDrag.origY + height - objDrag.origH : objDrag.origY,
       })
     }
     requestRedraw()
@@ -640,6 +693,7 @@ function onMouseUp() {
     // 提交一次可撤销的几何修改
     const d = objDrag
     objDrag = null
+    if (!d.moved) return
     const m = store.map
     if (m) {
       const g = m.layers[d.groupIndex]
@@ -674,6 +728,13 @@ function onMouseUp() {
   }
 }
 
+function onMouseLeave() {
+  hoverScreen = null
+  hoverTile.value = null
+  onMouseUp()
+  requestRedraw()
+}
+
 function onKeyDown(e: KeyboardEvent) {
   const target = e.target instanceof HTMLElement ? e.target : null
   if (e.defaultPrevented || e.isComposing || store.loading) return
@@ -685,6 +746,13 @@ function onKeyDown(e: KeyboardEvent) {
     spaceHeld = true
     e.preventDefault()
     return
+  }
+  // 快捷键改变历史、工具或选中对象前，先结束尚未提交的鼠标操作。
+  const endsGesture = command
+    ? ['KeyZ', 'KeyY', 'KeyC', 'KeyV', 'KeyD', 'KeyS', 'KeyO'].includes(e.code)
+    : ['KeyB', 'KeyE', 'KeyR', 'KeyF', 'KeyI', 'KeyO', 'KeyU', 'KeyH', 'Delete', 'Backspace'].includes(e.code)
+  if (endsGesture) {
+    onMouseUp()
   }
   if (command && e.code === 'KeyZ') {
     e.shiftKey ? store.redo() : store.undo()
@@ -752,7 +820,7 @@ function onKeyUp(e: KeyboardEvent) {
 
 function onWindowBlur() {
   spaceHeld = false
-  onMouseUp()
+  onMouseLeave()
 }
 
 function resize() {
@@ -800,6 +868,7 @@ watch(
     objDrag = null
     rectStart = null
     rectPreview.value = hoverTile.value = null
+    hoverScreen = null
     gidToTilesetCache.clear()
     fitView()
   },
@@ -824,6 +893,7 @@ defineExpose({ fitView, centerOn, jumpToTile })
       @wheel="onWheel"
       @mousedown="onMouseDown"
       @mousemove="onMouseMove"
+      @mouseleave="onMouseLeave"
       @contextmenu.prevent
     />
     <Minimap

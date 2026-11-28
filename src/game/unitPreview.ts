@@ -1,7 +1,8 @@
 /** 编辑器独立使用官方单位图集，不向地图添加地块集或虚构 gid。 */
 import { onMounted, shallowRef } from 'vue'
 import { builtinImageUrl, resolveTsx } from './builtin'
-import type { TmxProperties, TmxTileset } from '@/tmx/types'
+import type { TmxObject, TmxProperties, TmxTileset } from '@/tmx/types'
+import { BUILTIN_UNITS } from './units'
 
 interface UnitSprite {
   tileset: TmxTileset
@@ -52,22 +53,54 @@ export function getUnitPreview(properties: TmxProperties): UnitPreview | null {
   return { ...(exact ?? variants[0]), teamMatches: !!exact }
 }
 
+/** 没有官方预览时，只使用能证明同名同形态的显式图块，防止旧 gid 冒充新单位。 */
+export function unitTileMatches(unit: TmxProperties, tile: TmxProperties): boolean {
+  if ('customUnit' in unit) {
+    return tile.customUnit === unit.customUnit || (!('unit' in tile) && !('customUnit' in tile))
+  }
+  if ('customUnit' in tile || !unit.unit || !tile.unit) return false
+  return unit.unit.toLowerCase() === tile.unit.toLowerCase() && (unit.type ?? '') === (tile.type ?? '') &&
+    normalizeTeam(unit.team ?? '') === normalizeTeam(tile.team ?? '')
+}
+
+const mobileUnits = new Set(BUILTIN_UNITS.filter(u => !['建筑', '其他'].includes(u.category)).map(u => u.name.toLowerCase()))
+
+/** 官方移动单位图标朝上；游戏缺省朝向为右，有 rotation 时减90度。随机方向无法静态预测。 */
+export function unitPreviewRotation(obj: TmxObject): number {
+  if ('customUnit' in obj.properties || 'randomRotate' in obj.properties ||
+      !mobileUnits.has((obj.properties.unit ?? '').toLowerCase())) return 0
+  return obj.rotation ?? 90
+}
+
 const images = shallowRef<Record<string, HTMLImageElement>>({})
 const failedImages = shallowRef<string[]>([])
 const requested = new Set<string>()
+
+function requestImage(filename: string) {
+  if (requested.has(filename)) return
+  requested.add(filename)
+  const img = new Image()
+  img.onload = () => { images.value = { ...images.value, [filename]: img } }
+  img.onerror = () => { failedImages.value = [...failedImages.value, filename] }
+  img.src = builtinImageUrl(filename)
+}
+
+function retryFailedImages() {
+  const failed = failedImages.value
+  failedImages.value = []
+  for (const filename of failed) {
+    requested.delete(filename)
+    requestImage(filename)
+  }
+}
 
 /** 列表和画布共享图片加载；异步完成后由响应式状态触发重绘。 */
 export function useUnitPreviewImages() {
   onMounted(() => {
     for (const atlas of atlases) {
       const filename = atlas.image
-      if (requested.has(filename)) continue
-      requested.add(filename)
-      const img = new Image()
-      img.onload = () => { images.value = { ...images.value, [filename]: img } }
-      img.onerror = () => { failedImages.value = [...failedImages.value, filename] }
-      img.src = builtinImageUrl(filename)
+      requestImage(filename)
     }
   })
-  return { images, failedImages }
+  return { images, failedImages, retryFailedImages }
 }
