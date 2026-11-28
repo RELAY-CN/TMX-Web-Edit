@@ -137,15 +137,18 @@ const errorCount = computed(() => validation.value.filter((i) => i.severity === 
 const warnCount = computed(() => validation.value.filter((i) => i.severity === 'warn').length)
 
 async function openFile() {
+  if (store.loading) return
   try {
     const input = document.createElement('input')
     input.type = 'file'
     input.accept = '.tmx,.xml'
     input.onchange = async () => {
       const f = input.files?.[0]
-      if (!f) return
+      if (!f || store.loading) return
       try {
         const text = await f.text()
+        if (store.loading) return
+        if (store.dirty && !window.confirm('当前地图有未保存的修改，打开其他地图会丢弃这些修改。是否继续？')) return
         await store.openTmxText(text, f.name)
         clearDraft()
         draftMeta.value = null
@@ -202,17 +205,20 @@ async function saveFile() {
 }
 
 function onGlobalKey(e: KeyboardEvent) {
+  if (e.defaultPrevented || e.isComposing || e.altKey || store.loading) return
+  if (document.querySelector('.dialog-mask, [role="dialog"]')) return
   const tag = (e.target as HTMLElement)?.tagName
   const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable
-  if (e.ctrlKey && e.code === 'KeyS') {
+  const command = e.ctrlKey || e.metaKey
+  if (command && e.code === 'KeyS') {
     e.preventDefault()
     if (store.map) saveFile()
   }
-  if (e.ctrlKey && e.code === 'KeyO') {
+  if (command && e.code === 'KeyO') {
     e.preventDefault()
     openFile()
   }
-  if (!typing && !e.ctrlKey && !e.altKey && e.code === 'KeyT' && store.map) {
+  if (!typing && !command && !e.repeat && e.code === 'KeyT' && store.map) {
     e.preventDefault()
     showSurvival.value = !showSurvival.value
   }
@@ -310,12 +316,7 @@ watch(tool, (t) => {
 onMounted(() => {
   loadSurvivalDockH()
   window.addEventListener('keydown', onGlobalKey)
-  window.addEventListener('beforeunload', (e) => {
-    if (store.dirty) {
-      tryAutosave()
-      e.preventDefault()
-    }
-  })
+  window.addEventListener('beforeunload', onBeforeUnload)
   autosaveTimer = setInterval(tryAutosave, 30000)
   if (hasDraft()) {
     const d = loadDraft()
@@ -326,8 +327,17 @@ onMounted(() => {
   }
 })
 
+function onBeforeUnload(e: BeforeUnloadEvent) {
+  if (store.dirty) {
+    tryAutosave()
+    e.preventDefault()
+    e.returnValue = ''
+  }
+}
+
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onGlobalKey)
+  window.removeEventListener('beforeunload', onBeforeUnload)
   if (autosaveTimer) clearInterval(autosaveTimer)
 })
 </script>
@@ -339,9 +349,9 @@ onBeforeUnmount(() => {
         <span class="logo">🗺</span> TMX Web Edit
       </div>
       <div class="file-ops">
-        <button @click="showNewMap = true">新建</button>
-        <button @click="openFile">打开 (Ctrl+O)</button>
-        <button class="primary" :disabled="!store.map || saving" @click="saveFile">
+        <button :disabled="loading" @click="showNewMap = true">新建</button>
+        <button :disabled="loading" @click="openFile">打开 (Ctrl+O)</button>
+        <button class="primary" :disabled="!store.map || saving || loading" @click="saveFile">
           {{ saving ? '正在保存…' : '保存 TMX (Ctrl+S)' }}
         </button>
         <button :disabled="!store.map" @click="showSettings = true">地图设置</button>
@@ -370,6 +380,8 @@ onBeforeUnmount(() => {
           class="icon"
           :class="{ active: tool === t.id }"
           :title="t.label + ' (' + t.key + ')'"
+          :aria-label="t.label"
+          :aria-pressed="tool === t.id"
           @click="store.tool = t.id"
         >
           {{ t.icon }}
@@ -467,7 +479,7 @@ onBeforeUnmount(() => {
     </main>
 
     <footer class="statusbar">
-      <span class="status-msg">{{ loading ? '加载中…' : statusMessage }}</span>
+      <span class="status-msg" role="status">{{ loading ? '加载中…' : statusMessage }}</span>
       <span
         v-if="validation.length"
         class="status-warn"
@@ -528,6 +540,7 @@ onBeforeUnmount(() => {
 }
 .topbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 14px;
   padding: 6px 12px;
@@ -547,6 +560,8 @@ onBeforeUnmount(() => {
 .file-ops,
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 5px;
   align-items: center;
 }
@@ -781,5 +796,27 @@ onBeforeUnmount(() => {
   color: var(--danger);
   margin: 0;
   font-size: 12px;
+}
+
+/* 窄屏让画布优先展示，面板顺序滚动，避免固定侧栏把画布挤成零宽。 */
+@media (max-width: 800px) {
+  .topbar { gap: 6px; }
+  .brand { flex: 1; }
+  .filename { max-width: 45%; }
+  .file-ops, .toolbar { width: 100%; }
+  .layout {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .center { order: -1; flex: 0 0 55vh; min-height: 260px; }
+  .left { flex: 0 0 360px; border-right: 0; }
+  .right { flex: 0 0 560px; border-left: 0; }
+  .layout.with-survival > .survival-dock { flex: 0 0 320px; }
+  .statusbar { flex-wrap: wrap; gap: 4px; }
+  .status-msg { flex-basis: 100%; }
+  .welcome { min-height: 0; overflow-y: auto; padding: 12px; align-items: flex-start; }
+  .welcome-card { min-width: 0; padding: 18px; }
+  :deep(.dialog) { min-width: 0; width: calc(100% - 24px); }
 }
 </style>

@@ -488,6 +488,7 @@ function applyToolAt(tx: number, ty: number, erase: boolean) {
 }
 
 function onMouseDown(e: MouseEvent) {
+  if (store.loading || (e.button !== 0 && e.button !== 1 && e.button !== 2)) return
   const pos = canvasPos(e)
   const world = screenToWorld(pos.x, pos.y)
   const tile = worldToTile(world.x, world.y)
@@ -500,6 +501,12 @@ function onMouseDown(e: MouseEvent) {
   }
   const m = store.map
   if (!m) return
+
+  // 空图章代表尚未选择地块；只有显式右键或橡皮操作才能写入空格。
+  if (e.button === 0 && ['brush', 'fill', 'rect'].includes(tool.value) && !store.stamp) {
+    store.setStatus('请先在左侧地块面板选择地块，再进行绘制或填充')
+    return
+  }
 
   if (tool.value === 'object') {
     const hit = hitTestObject(world.x, world.y)
@@ -596,7 +603,7 @@ function onMouseMove(e: MouseEvent) {
   requestRedraw()
 }
 
-function onMouseUp(e: MouseEvent) {
+function onMouseUp() {
   if (panning) {
     panning = false
     return
@@ -640,23 +647,28 @@ function onMouseUp(e: MouseEvent) {
 }
 
 function onKeyDown(e: KeyboardEvent) {
-  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return
-  if (e.code === 'Space') {
+  const target = e.target instanceof HTMLElement ? e.target : null
+  if (e.defaultPrevented || e.isComposing || store.loading) return
+  if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return
+  if (document.querySelector('.dialog-mask, [role="dialog"]')) return
+  const command = e.ctrlKey || e.metaKey
+  if (e.altKey) return
+  if (!command && e.code === 'Space') {
     spaceHeld = true
     e.preventDefault()
     return
   }
-  if (e.ctrlKey && e.code === 'KeyZ') {
+  if (command && e.code === 'KeyZ') {
     e.shiftKey ? store.redo() : store.undo()
     e.preventDefault()
     return
   }
-  if (e.ctrlKey && e.code === 'KeyY') {
+  if (command && e.code === 'KeyY') {
     store.redo()
     e.preventDefault()
     return
   }
-  if (e.ctrlKey && e.code === 'KeyC') {
+  if (command && e.code === 'KeyC') {
     e.preventDefault()
     if (store.tool === 'object' && store.selectedObjectId >= 0) {
       store.copySelectedObject()
@@ -666,7 +678,7 @@ function onKeyDown(e: KeyboardEvent) {
     }
     return
   }
-  if (e.ctrlKey && e.code === 'KeyV') {
+  if (command && e.code === 'KeyV') {
     e.preventDefault()
     const clip = store.clipboard
     if (!clip) return
@@ -677,7 +689,7 @@ function onKeyDown(e: KeyboardEvent) {
     }
     return
   }
-  if (e.ctrlKey && e.code === 'KeyD') {
+  if (command && e.code === 'KeyD') {
     // 复制并粘贴选中对象
     e.preventDefault()
     if (store.selectedObjectId >= 0) {
@@ -686,6 +698,7 @@ function onKeyDown(e: KeyboardEvent) {
     }
     return
   }
+  if (command || e.repeat) return
   switch (e.code) {
     case 'KeyB': store.tool = 'brush'; break
     case 'KeyE': store.tool = 'erase'; break
@@ -709,6 +722,11 @@ function onKeyUp(e: KeyboardEvent) {
   if (e.code === 'Space') spaceHeld = false
 }
 
+function onWindowBlur() {
+  spaceHeld = false
+  onMouseUp()
+}
+
 function resize() {
   const wrap = wrapEl.value
   const canvas = canvasEl.value
@@ -730,6 +748,7 @@ onMounted(() => {
   window.addEventListener('keydown', onKeyDown)
   window.addEventListener('keyup', onKeyUp)
   window.addEventListener('mouseup', onMouseUp)
+  window.addEventListener('blur', onWindowBlur)
   raf = requestAnimationFrame(tick)
   fitView()
 })
@@ -739,12 +758,20 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('keyup', onKeyUp)
   window.removeEventListener('mouseup', onMouseUp)
+  window.removeEventListener('blur', onWindowBlur)
 })
 
 // 打开新地图时适配视图
 watch(
-  () => store.fileName + ':' + (store.map ? store.map.width + 'x' + store.map.height : ''),
+  [() => store.map, () => {
+    void store.structRev
+    return store.map ? `${store.map.width}x${store.map.height}` : ''
+  }],
   () => {
+    panning = painting = spaceHeld = false
+    objDrag = null
+    rectStart = null
+    rectPreview.value = hoverTile.value = null
     gidToTilesetCache.clear()
     fitView()
   },
