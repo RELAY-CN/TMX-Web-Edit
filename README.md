@@ -3,8 +3,8 @@
 铁锈战争（Rusted Warfare）**网页版 TMX 地图编辑器**。基于 Vue 3 + TypeScript + Canvas，纯前端运行，
 打开/编辑/保存游戏可直接读取的 `.tmx` 地图，无需安装 Tiled。
 
-编辑器的格式与规则全部对照游戏反编译源码实现
-（`TiledMap.java` / `TileSet.java` / `Layer.java` / `MissionEngine.java` 等），保证与游戏行为一致。
+编辑器支持的格式与规则参考游戏反编译源码实现
+（`TiledMap.java` / `TileSet.java` / `Layer.java` / `MissionEngine.java` 等）；支持范围与预览限制见下文。
 
 ## 功能
 
@@ -34,7 +34,7 @@
   `point`、`camera_start`、`camera_pan`、`attack_point`、`rotate`、`fall`、`set_team`、
   `ai_allow_full_use`、`disable_unit_ai`
 - 表单化编辑 + 任意自定义属性增删；对象在画布可视化叠加、拖拽移动/缩放
-- 内置单位名自动补全（52 个官方单位）；`spawnUnits` / 生存波次支持可视化点选单位
+- 内置单位名自动补全（53 个官方单位）；`spawnUnits` / 生存波次支持可视化点选单位
 
 ### 生存模式（对照 MissionEngine / g.java）
 - 顶部「生存时间轴」(快捷键 T)：可视化编辑 `survivalWaves` 波次公告与 `unitAdd` 定时刷兵
@@ -51,7 +51,8 @@ Triggers 组与 map_info 建议存在、unitAdd 缺 team/spawnUnits 等；点击
 - **小地图**（M）：左下角缩略图，点击/拖拽跳转视口
 - **单位摆放**（U）：从内置单位列表选取，画布点击放置到 UnitObjects（或已有的 Units）
 - **单位图片预览**：列表、鼠标预览与已放置单位复用官方图集，无需向地图添加 units.tsx；部分队伍共用示意图，缺图类型显示“无预览”，模组单位需使用自身图块图片
-- 单位预览按 `unit` / `type` / `team` 匹配；游戏单位（包括带 `gid` 的导出对象）按矩形中心显示。图片为静态图标，目前不模拟朝向、随机旋转或动画，不等同于游戏实机画面。
+- 单位预览按 `unit` / `type` / `team` 匹配；游戏单位（包括带 `gid` 的导出对象）按矩形中心显示。已知移动单位按朝向旋转，保留朝向缺省与显式 0 的差别；随机朝向、动画和模组朝向不模拟。图片为静态图标，不等同于游戏实机画面。
+- 单位属性面板可编辑队伍、朝向和显隐；图片加载失败可重试。隐藏或完全透明的对象不参与画布点选，地图外不允许放置单位。
 - **复制粘贴**：Ctrl+C / Ctrl+V 复制对象或当前图章；Ctrl+D 快速复制选中对象
 - **本地草稿**：脏数据每 30 秒自动写入 localStorage，下次打开可恢复
 - **操作保护**：打开其他地图或新建前确认未保存修改；尚未选地块时左键填充不会擦除地图

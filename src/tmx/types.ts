@@ -59,7 +59,8 @@ export interface TmxObject {
   y: number
   width: number
   height: number
-  rotation: number
+  /** 缺省与显式 0 在游戏单位加载时含义不同，必须保留属性存在性。 */
+  rotation?: number
   /** 有 gid 的对象（单位对象等） */
   gid?: number
   visible: boolean

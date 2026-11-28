@@ -622,13 +622,13 @@ export const useEditorStore = defineStore('editor', {
           const g = store.map?.layers[groupIndex]
           if (!g || !isObjectGroup(g)) return
           const o = g.objects.find((o2) => o2.id === id)
-          if (o) Object.assign(o, JSON.parse(before))
+          if (o) restoreObjectSnapshot(o, before)
         },
         redo() {
           const g = store.map?.layers[groupIndex]
           if (!g || !isObjectGroup(g)) return
           const o = g.objects.find((o2) => o2.id === id)
-          if (o) Object.assign(o, JSON.parse(after))
+          if (o) restoreObjectSnapshot(o, after)
         },
       })
       this.bumpStruct()
@@ -642,6 +642,7 @@ export const useEditorStore = defineStore('editor', {
       if (!group || !isObjectGroup(group)) return
       const obj = group.objects.find((o) => o.id === id)
       if (!obj) return
+      if (Object.entries(patch).every(([key, value]) => obj[key as keyof TmxObject] === value)) return
       Object.assign(obj, patch)
       this.bump()
     },
@@ -742,7 +743,20 @@ export const useEditorStore = defineStore('editor', {
     placeUnitAt(worldX: number, worldY: number) {
       const m = this.map
       const preset = this.unitPreset
-      if (!m || !preset) return
+      if (!m) return
+      if (!preset) {
+        this.setStatus('请先在单位面板选择要放置的单位')
+        return
+      }
+      if (!Number.isFinite(worldX) || !Number.isFinite(worldY) || worldX < 0 || worldY < 0 ||
+          worldX >= m.width * m.tilewidth || worldY >= m.height * m.tileheight) {
+        this.setStatus('请在地图范围内放置单位')
+        return
+      }
+      if (!this.showObjects) {
+        this.setStatus('对象显示已关闭，请先按 H 显示对象后放置')
+        return
+      }
       let gi = m.layers.findIndex((l) => isObjectGroup(l) && l.name.toLowerCase() === 'unitobjects')
       if (gi < 0) {
         // 沿用已有的 Units 对象组，避免把同一张图的单位拆到两个对象组。
@@ -752,6 +766,12 @@ export const useEditorStore = defineStore('editor', {
         this.addObjectGroup('UnitObjects')
         gi = this.activeObjectGroupIndex
       }
+      const group = m.layers[gi]
+      if (!group.visible || group.opacity <= 0) {
+        this.setStatus(`单位组「${group.name}」已隐藏或完全透明，请先显示该组`)
+        return
+      }
+      this.activeObjectGroupIndex = gi
       const tw = m.tilewidth
       const th = m.tileheight
       // 对齐到格子中心
@@ -984,6 +1004,15 @@ export const useEditorStore = defineStore('editor', {
     },
   },
 })
+
+function restoreObjectSnapshot(obj: TmxObject, json: string) {
+  const snapshot: TmxObject = JSON.parse(json)
+  // 保留对象身份供添加/删除历史使用，同时清除快照中不存在的可选字段。
+  for (const key of ['rotation', 'gid', 'point', 'ellipse'] as const) {
+    if (!(key in snapshot)) delete obj[key]
+  }
+  Object.assign(obj, snapshot)
+}
 
 function serializableObject(o: TmxObject): Omit<TmxObject, never> {
   return {

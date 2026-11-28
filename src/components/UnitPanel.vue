@@ -8,8 +8,10 @@ import { storeToRefs } from 'pinia'
 import { useEditorStore } from '@/stores/editor'
 import { BUILTIN_UNITS } from '@/game/units'
 import UnitThumbnail from './UnitThumbnail.vue'
+import { useUnitPreviewImages } from '@/game/unitPreview'
 
 const store = useEditorStore()
+const { failedImages, retryFailedImages } = useUnitPreviewImages()
 const { placeTeam, unitPreset, tool } = storeToRefs(store)
 
 const filter = ref('')
@@ -50,8 +52,8 @@ function isActive(name: string) {
     </div>
     <div class="controls">
       <div class="form-row" style="margin-bottom: 6px">
-        <label>队伍</label>
-        <select v-model="store.placeTeam" @change="unitPreset && store.setUnitPreset({ ...unitPreset, team: store.placeTeam })">
+        <label for="place-unit-team">队伍</label>
+        <select id="place-unit-team" v-model="store.placeTeam" @change="unitPreset && store.setUnitPreset({ ...unitPreset, team: store.placeTeam })">
           <option value="-1">-1 中立</option>
           <option v-for="t in 10" :key="t - 1" :value="String(t - 1)">队伍 {{ t - 1 }}</option>
           <option value="none">none 中立</option>
@@ -68,6 +70,10 @@ function isActive(name: string) {
           {{ c }}
         </button>
       </div>
+    </div>
+    <div v-if="failedImages.length" class="image-error" role="alert">
+      部分单位图片加载失败
+      <button @click="retryFailedImages">重试图片</button>
     </div>
     <div class="unit-list scroll">
       <button
@@ -98,6 +104,7 @@ function isActive(name: string) {
   min-height: 0;
   height: 100%;
 }
+.image-error { padding: 6px 8px; color: var(--text); font-size: 12px; }
 .hint-inline {
   color: var(--accent);
   text-transform: none;
