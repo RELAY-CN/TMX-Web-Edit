@@ -12,6 +12,7 @@ import NewMapDialog from '@/components/NewMapDialog.vue'
 import MapSettingsDialog from '@/components/MapSettingsDialog.vue'
 import ValidationPanel from '@/components/ValidationPanel.vue'
 import TutorialGuide from '@/components/TutorialGuide.vue'
+import AboutDialog from '@/components/AboutDialog.vue'
 import SurvivalTimeline from '@/components/SurvivalTimeline.vue'
 import { validateMap } from '@/game/validation'
 import { getSurvivalMapInfo } from '@/game/survival'
@@ -26,6 +27,7 @@ const showNewMap = ref(false)
 const showSettings = ref(false)
 const showValidation = ref(false)
 const showTutorial = ref(false)
+const showAbout = ref(false)
 const showSurvival = ref(false)
 const errorText = ref('')
 const saving = ref(false)
@@ -372,6 +374,7 @@ onBeforeUnmount(() => {
         <button class="tutorial-btn" title="可选新手教程（不强制）" @click="showTutorial = true">
           新手教程
         </button>
+        <button aria-haspopup="dialog" @click="showAbout = true">关于</button>
       </div>
       <div class="toolbar">
         <button
@@ -499,6 +502,7 @@ onBeforeUnmount(() => {
     <MapSettingsDialog v-if="showSettings" @close="showSettings = false" />
     <ValidationPanel v-if="showValidation" @close="showValidation = false" @jump-tile="onJumpTile" />
     <TutorialGuide :open="showTutorial" @close="showTutorial = false" />
+    <AboutDialog v-if="showAbout" @close="showAbout = false" />
 
     <div v-if="showDraftPrompt && draftMeta" class="dialog-mask" @click.self="showDraftPrompt = false">
       <div class="dialog">
