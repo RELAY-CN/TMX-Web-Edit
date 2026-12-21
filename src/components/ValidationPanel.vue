@@ -4,7 +4,7 @@
  */
 import { computed } from 'vue'
 import { useEditorStore } from '@/stores/editor'
-import { validateMap, type ValidationIssue } from '@/game/validation'
+import type { ValidationIssue } from '@/game/validation'
 import { isObjectGroup } from '@/tmx/types'
 
 const emit = defineEmits<{
@@ -14,13 +14,10 @@ const emit = defineEmits<{
 
 const store = useEditorStore()
 
-const issues = computed(() => {
-  void store.validationRev
-  return validateMap(store.map)
-})
+const props = defineProps<{ issues: ValidationIssue[] }>()
 
-const errors = computed(() => issues.value.filter((i) => i.severity === 'error'))
-const warns = computed(() => issues.value.filter((i) => i.severity === 'warn'))
+const errors = computed(() => props.issues.filter((i) => i.severity === 'error'))
+const warns = computed(() => props.issues.filter((i) => i.severity === 'warn'))
 
 function jump(issue: ValidationIssue) {
   if (issue.layerIndex !== undefined) {

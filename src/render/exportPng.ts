@@ -12,20 +12,26 @@ export function pngDimensions(map: TmxMap) {
 
 type Point = { x: number; y: number }
 
-/** putImageData 会覆盖下方像素，只给第一层且不带透明度的地形使用。 */
+// 每个条带最多约 1 MiB，避免整图再分配一份像素。
+const STRIP_PIXELS = 256 * 1024
+
+/** 仅首个不带透明度的图层可以直接覆盖画布。 */
 function baseStrip(ctx: CanvasRenderingContext2D, width: number, tw: number, th: number) {
   const tileCanvas = document.createElement('canvas')
   tileCanvas.width = Math.ceil(tw)
   tileCanvas.height = Math.ceil(th)
   const scratch = tileCanvas.getContext('2d', { willReadFrequently: true })
   if (!scratch) throw new Error('浏览器无法分配 PNG 图块缓冲区')
+  scratch.imageSmoothingEnabled = ctx.imageSmoothingEnabled
   scratch.imageSmoothingQuality = 'high'
-  const strip = ctx.createImageData(width, tileCanvas.height)
+  const rows = Math.max(1, Math.floor(STRIP_PIXELS / (width * tileCanvas.height)))
+  const strip = ctx.createImageData(width, rows * tileCanvas.height)
   const dst = new Uint32Array(strip.data.buffer)
   const cache = new Map<number, Map<number, Uint32Array>>()
   let entries = 0
   return {
-    paint(tile: Tile, gid: number, left: number, dw: number, dh: number, x: number, y: number) {
+    rows,
+    paint(tile: Tile, gid: number, left: number, top: number, dw: number, dh: number, x: number, y: number) {
       // 舍入后的宽高各有两种取值，原始 GID 保留三个翻转位。
       const key = tileVariant(tile, x, y) * 4 + (dw & 1) * 2 + (dh & 1)
       let sizes = cache.get(gid)
@@ -44,14 +50,14 @@ function baseStrip(ctx: CanvasRenderingContext2D, width: number, tw: number, th:
         }
       }
       for (let row = 0; row < dh; row++) {
-        const start = row * width + left
+        const start = (top + row) * width + left
         for (let col = 0; col < dw; col++) dst[start + col] = pixels[row * dw + col]
       }
       return true
     },
     flush(top: number, height: number) {
       ctx.putImageData(strip, 0, top, 0, 0, width, height)
-      dst.fill(0)
+      dst.fill(0, 0, width * height)
     },
   }
 }
@@ -138,10 +144,14 @@ export async function exportMapPng(map: TmxMap, name: string, images: Record<str
       ctx.globalAlpha = layer.opacity
       const cols = Math.min(map.width, layer.width)
       const rows = Math.min(map.height, layer.height)
-      const strip = firstLayer && layer.opacity === 1 && !units && ctx.imageSmoothingEnabled &&
-        tw >= 1 && th >= 1 && tw <= 12 && th <= 12
+      // 非整数缩放时画布的插值受位置影响，只给原尺寸地形扩展批量路径。
+      const batch = ctx.imageSmoothingEnabled
+        ? tw <= 12 && th <= 12
+        : tw <= 20 && th <= 20 && cols * rows >= 4096
+      const strip = firstLayer && layer.opacity === 1 && !units && tw >= 1 && th >= 1 && batch
         ? baseStrip(ctx, width, tw, th) : null
       firstLayer = false
+      let stripTop = 0
       for (let y = 0; y < rows; y++) {
         const top = Math.round(y * th)
         const dh = Math.round((y + 1) * th) - top
@@ -158,13 +168,16 @@ export async function exportMapPng(map: TmxMap, name: string, images: Record<str
           const left = Math.round(x * tw)
           const dw = Math.round((x + 1) * tw) - left
           if (props && 'res_pool' in props) resources.push(y * map.width + x)
-          const drawn = tile && (strip ? strip.paint(tile, gid, left, dw, dh, x, y)
+          const drawn = tile && (strip ? strip.paint(tile, gid, left, top - stripTop, dw, dh, x, y)
             : drawTile(ctx, tile, gid, left, top, dw, dh, x, y))
           if (!drawn) {
             throw new Error(`图层「${layer.name}」的 GID ${gid} 缺少图片或超出图集范围（${x}, ${y}）`)
           }
         }
-        strip?.flush(top, dh)
+        if (strip && ((y + 1) % strip.rows === 0 || y + 1 === rows)) {
+          strip.flush(stripTop, top + dh - stripTop)
+          stripTop = top + dh
+        }
       }
     }
     const sx = tw / map.tilewidth

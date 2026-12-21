@@ -14,6 +14,7 @@ import { resolveTsx } from '@/game/builtin'
 import { createNewMap, type NewMapOptions } from '@/game/mapFactory'
 import { bytesToBase64 } from '@/tmx/base64'
 import { floodFill, paintRect, type TilePatch } from './paint'
+import { advanceTexture, unionArea, type TileArea } from '@/render/avgColor'
 
 export type ToolId = 'pan' | 'brush' | 'erase' | 'rect' | 'fill' | 'picker' | 'object' | 'unit'
 
@@ -40,6 +41,8 @@ export interface UnitPlacePreset {
 
 interface HistoryEntry {
   label: string
+  /** 省略表示整图失效，null 表示只改对象。 */
+  area?: TileArea | null
   undo: () => void
   redo: () => void
 }
@@ -86,6 +89,7 @@ export const useEditorStore = defineStore('editor', {
     historyIndex: -1,
     /** 当前笔画的补丁缓存（鼠标按下到抬起为一批） */
     strokePatches: markRaw([] as TilePatch[]),
+    strokeArea: shallowRef<TileArea>(),
 
     statusMessage: '',
     loading: false,
@@ -136,14 +140,15 @@ export const useEditorStore = defineStore('editor', {
   },
 
   actions: {
-    bump(validate = true) {
+    bump(validate = true, area?: TileArea | null) {
+      if (area !== undefined && this.map) advanceTexture(this.map, this.rev, area)
       this.rev++
       this.dirty = true
       if (validate) this.validationRev++
     },
-    bumpStruct() {
+    bumpStruct(area?: TileArea | null) {
       this.structRev++
-      this.bump()
+      this.bump(true, area)
     },
 
     setStatus(msg: string) {
@@ -203,6 +208,7 @@ export const useEditorStore = defineStore('editor', {
       this.clipboard = null
       this.unitPreset = null
       this.strokePatches = markRaw([])
+      this.strokeArea = undefined
       // 打开地图默认只激活 Ground 画地形；不预选 Triggers 对象组，
       // 避免右侧面板/对象高亮把注意力拉到触发器层（触发器默认只描边，不铺满遮罩）。
       this.activeLayerIndex = -1
@@ -250,7 +256,7 @@ export const useEditorStore = defineStore('editor', {
           this.selectedObjectId = -1
         }
       }
-      this.history.push({ label: entry.label, undo: () => replay(entry.undo), redo: () => replay(entry.redo) })
+      this.history.push({ ...entry, undo: () => replay(entry.undo), redo: () => replay(entry.redo) })
       if (this.history.length > 200) this.history.shift()
       this.historyIndex = this.history.length - 1
     },
@@ -259,7 +265,7 @@ export const useEditorStore = defineStore('editor', {
       const e = this.history[this.historyIndex]
       e.undo()
       this.historyIndex--
-      this.bumpStruct()
+      this.bumpStruct(e.area)
       this.setStatus('撤销: ' + e.label)
     },
     redo() {
@@ -267,11 +273,17 @@ export const useEditorStore = defineStore('editor', {
       const e = this.history[this.historyIndex + 1]
       e.redo()
       this.historyIndex++
-      this.bumpStruct()
+      this.bumpStruct(e.area)
       this.setStatus('重做: ' + e.label)
     },
 
     // ---------------- 地块绘制 ----------------
+    recordTilePatch(patch: TilePatch, area: TileArea) {
+      this.strokePatches.push(patch)
+      this.strokeArea = unionArea(this.strokeArea, area)
+      this.bump(false, area)
+    },
+
     /** 单格写入（笔画内自动汇总撤销记录） */
     setTile(layerIndex: number, x: number, y: number, gid: number) {
       const m = this.map
@@ -284,8 +296,8 @@ export const useEditorStore = defineStore('editor', {
       if (before === (gid >>> 0)) return
       const after = gid >>> 0
       layer.data[idx] = after
-      this.strokePatches.push((undo) => { layer.data[idx] = undo ? before : after })
-      this.bump(false)
+      this.recordTilePatch((undo) => { layer.data[idx] = undo ? before : after },
+        { left: x, top: y, right: x + 1, bottom: y + 1 })
     },
 
     applyStamp(layerIndex: number, x: number, y: number, stamp: Stamp) {
@@ -298,26 +310,28 @@ export const useEditorStore = defineStore('editor', {
       if (!layer || !isTileLayer(layer)) return
       const patch = paintRect(layer, x0, y0, x1, y1, stamp)
       if (!patch) return
-      this.strokePatches.push(patch)
-      this.bump(false)
+      this.recordTilePatch(patch, {
+        left: Math.min(x0, x1), top: Math.min(y0, y1),
+        right: Math.max(x0, x1) + 1, bottom: Math.max(y0, y1) + 1,
+      })
     },
 
     bucketFill(layerIndex: number, x: number, y: number, stamp: Stamp | null) {
       const layer = this.map?.layers[layerIndex]
       if (!layer || !isTileLayer(layer)) return
-      const patch = floodFill(layer, x, y, stamp)
-      if (!patch) return
-      this.strokePatches.push(patch)
-      this.bump(false)
+      const fill = floodFill(layer, x, y, stamp)
+      if (fill) this.recordTilePatch(fill.patch, fill.area)
     },
 
     commitStroke(label: string) {
       if (!this.strokePatches.length) return
       const patches = this.strokePatches
+      const area = this.strokeArea
       this.strokePatches = markRaw([])
+      this.strokeArea = undefined
       // 逆序还原交叠的笔触，避免把整块填充再展开成逐格历史。
       this.pushHistory({
-        label,
+        label, area,
         undo() {
           for (let i = patches.length - 1; i >= 0; i--) patches[i](true)
         },
@@ -500,6 +514,7 @@ export const useEditorStore = defineStore('editor', {
       const store = this
       this.pushHistory({
         label: '添加对象 ' + (full.name || full.type || '#' + full.id),
+        area: null,
         undo() {
           const g = store.map?.layers[groupIndex]
           if (g && isObjectGroup(g)) {
@@ -513,7 +528,7 @@ export const useEditorStore = defineStore('editor', {
         },
       })
       this.selectedObjectId = full.id
-      this.bumpStruct()
+      this.bumpStruct(null)
       return full
     },
 
@@ -530,6 +545,7 @@ export const useEditorStore = defineStore('editor', {
       const store = this
       this.pushHistory({
         label: '删除对象 ' + (obj.name || obj.type || '#' + obj.id),
+        area: null,
         undo() {
           const g = store.map?.layers[groupIndex]
           if (g && isObjectGroup(g)) g.objects.splice(i, 0, obj)
@@ -542,7 +558,7 @@ export const useEditorStore = defineStore('editor', {
           }
         },
       })
-      this.bumpStruct()
+      this.bumpStruct(null)
     },
 
     /** 修改对象（几何或属性），带撤销 */
@@ -559,7 +575,7 @@ export const useEditorStore = defineStore('editor', {
       if (before === after) return
       const store = this
       this.pushHistory({
-        label,
+        label, area: null,
         undo() {
           const g = store.map?.layers[groupIndex]
           if (!g || !isObjectGroup(g)) return
@@ -573,11 +589,11 @@ export const useEditorStore = defineStore('editor', {
           if (o) restoreObjectSnapshot(o, after)
         },
       })
-      this.bumpStruct()
+      this.bumpStruct(null)
     },
 
     /** 无撤销记录的对象几何移动（拖拽过程中调用，结束时用 updateObject 提交） */
-    nudgeObject(groupIndex: number, id: number, patch: Partial<TmxObject>) {
+    nudgeObject(groupIndex: number, id: number, patch: Partial<Pick<TmxObject, 'x' | 'y' | 'width' | 'height'>>) {
       const m = this.map
       if (!m) return
       const group = m.layers[groupIndex]
@@ -586,7 +602,7 @@ export const useEditorStore = defineStore('editor', {
       if (!obj) return
       if (Object.entries(patch).every(([key, value]) => obj[key as keyof TmxObject] === value)) return
       Object.assign(obj, patch)
-      this.bump()
+      this.bump(false, null)
     },
 
     /** 复制当前选中对象到剪贴板 */

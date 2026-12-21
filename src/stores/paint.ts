@@ -70,6 +70,7 @@ function fillSpans({ width, data }: TmxLayer, seed: number, target: number) {
   // 扫描线同时作为队列和撤销范围。图章可能含原色，不能拿写入后的颜色判断是否访问过。
   const seen = new Uint8Array(data.length)
   const spans: number[] = []
+  const area = { left: width, right: 0, top: data.length / width, bottom: 0 }
   const matches = (i: number) => !seen[i] && data[i] === target
   function enqueue(i: number) {
     const row = i - i % width
@@ -79,6 +80,10 @@ function fillSpans({ width, data }: TmxLayer, seed: number, target: number) {
     while (end < row + width && matches(end)) end++
     seen.fill(1, start, end)
     spans.push(start, end)
+    area.left = Math.min(area.left, start - row)
+    area.right = Math.max(area.right, end - row)
+    area.top = Math.min(area.top, row / width)
+    area.bottom = Math.max(area.bottom, row / width + 1)
   }
   enqueue(seed)
   for (let n = 0; n < spans.length; n += 2) {
@@ -87,10 +92,10 @@ function fillSpans({ width, data }: TmxLayer, seed: number, target: number) {
       if (i + width < data.length && matches(i + width)) enqueue(i + width)
     }
   }
-  return spans
+  return { spans, area }
 }
 
-export function floodFill(layer: TmxLayer, x: number, y: number, stamp: Stamp | null): TilePatch | undefined {
+export function floodFill(layer: TmxLayer, x: number, y: number, stamp: Stamp | null) {
   const { width, height } = layer
   if (x < 0 || y < 0 || x >= width || y >= height) return
   const seed = y * width + x
@@ -100,7 +105,7 @@ export function floodFill(layer: TmxLayer, x: number, y: number, stamp: Stamp | 
   if (solid && sample(0, 0) === target) return
 
   // 历史只引用扫描线，让访问标记随搜索结束释放。
-  const spans = fillSpans(layer, seed, target)
+  const { spans, area } = fillSpans(layer, seed, target)
   let changed = solid
   const patch: TilePatch = (undo) => {
     for (let n = 0; n < spans.length; n += 2) {
@@ -118,5 +123,5 @@ export function floodFill(layer: TmxLayer, x: number, y: number, stamp: Stamp | 
     }
   }
   patch(false)
-  return changed ? patch : undefined
+  return changed ? { patch, area } : undefined
 }

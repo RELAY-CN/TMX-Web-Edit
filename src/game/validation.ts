@@ -3,7 +3,7 @@
  */
 import { analyzeEmbeddedTilesetUsage, isEmbeddedCustomTileset } from '@/tmx/optimize'
 import { hasTileVariants } from './builtin'
-import type { TmxMap, TmxTileset } from '@/tmx/types'
+import type { TmxLayer, TmxMap, TmxTileset } from '@/tmx/types'
 import { isObjectGroup, isTileLayer, rawGid } from '@/tmx/types'
 import { MISSION_TRIGGER_TYPES } from '@/game/triggers'
 import { parseSurvivalWaves } from '@/game/survival'
@@ -47,9 +47,9 @@ export function validateMap(map: TmxMap | null): ValidationIssue[] {
   } else if (isTileLayer(ground.l)) {
     let firstEmpty: { x: number; y: number } | null = null
     let empty = 0
-    const w = ground.l.width
-    for (let i = 0; i < ground.l.data.length; i++) {
-      if (ground.l.data[i] === 0) {
+    const { width: w, data } = ground.l
+    for (let i = 0; i < data.length; i++) {
+      if (data[i] === 0) {
         empty++
         if (!firstEmpty) firstEmpty = { x: i % w, y: Math.floor(i / w) }
       }
@@ -102,23 +102,22 @@ export function validateMap(map: TmxMap | null): ValidationIssue[] {
     }
   }
 
-  for (const { l, index } of tileLayers) {
-    if (!isTileLayer(l)) continue
+  function validateLayer(l: TmxLayer, index: number) {
     let reportedUnitTileNoUnit = false
     let reportedUnitTileNoTeam = false
     let reportedUnitTileInvalidTeam = false
     let reportedGroundUnitTile = false
     let reportedUnitsLayerNonUnit = false
-    let lastGid = 0
-    for (let i = 0; i < l.data.length; i++) {
-      const gid = rawGid(l.data[i])
-      // 同层相同 GID 的检查结果一致，每类问题只报告第一次命中。
-      if (gid === 0 || gid === lastGid) continue
-      lastGid = gid
-      const range = tileRanges.find((r) => gid >= r.ts.firstgid && gid < r.nextFirstgid)
-      const localId = range ? gid - range.ts.firstgid : -1
-      const validGid = Boolean(range && (range.ts.tilecount <= 0 || localId < range.ts.tilecount))
-      if (!validGid) {
+    // 缓存同层已检查的完整 GID。冲突时重新校验，不按编号大小分配内存。
+    const seen = new Uint32Array(4096)
+    const { data } = l
+    for (let i = 0; i < data.length; i++) {
+      const gid = rawGid(data[i])
+      const slot = gid % seen.length
+      if (gid === 0 || seen[slot] === gid) continue
+      seen[slot] = gid
+      const ts = tilesetForValidGid(tileRanges, gid)
+      if (!ts) {
         issues.push({
           id: `invalid-tile-gid-${i % l.width}-${Math.floor(i / l.width)}`,
           severity: 'error',
@@ -130,7 +129,7 @@ export function validateMap(map: TmxMap | null): ValidationIssue[] {
         break
       }
 
-      const tileProperties = range?.ts.tileProperties[localId]
+      const tileProperties = ts.tileProperties[gid - ts.firstgid]
       const hasUnitProperty = Boolean(
         tileProperties && ('unit' in tileProperties || 'customUnit' in tileProperties),
       )
@@ -195,6 +194,10 @@ export function validateMap(map: TmxMap | null): ValidationIssue[] {
         reportedUnitsLayerNonUnit = true
       }
     }
+  }
+
+  for (const { l, index } of tileLayers) {
+    if (isTileLayer(l)) validateLayer(l, index)
   }
 
   const triggers = objectGroups.find((e) => e.l.name.toLowerCase() === 'triggers')
@@ -338,7 +341,7 @@ export function validateMap(map: TmxMap | null): ValidationIssue[] {
   for (const og of objectGroups) {
     if (!isObjectGroup(og.l)) continue
     for (const o of og.l.objects) {
-      if (o.gid !== undefined && !validTileGid(tileRanges, rawGid(o.gid))) {
+      if (o.gid !== undefined && !tilesetForValidGid(tileRanges, rawGid(o.gid))) {
         issues.push({
           id: `invalid-object-gid-${o.id}`,
           severity: 'error',
@@ -416,12 +419,9 @@ function nextTilesetFirstgid(map: TmxMap, index: number): number {
   return next.length ? Math.min(...next) : Number.POSITIVE_INFINITY
 }
 
-function validTileGid(ranges: { ts: TmxTileset; nextFirstgid: number }[], gid: number): boolean {
-  const range = ranges.find((r) => gid >= r.ts.firstgid && gid < r.nextFirstgid)
-  if (!range) return false
-  const local = gid - range.ts.firstgid
-  if (range.ts.tilecount <= 0) return true
-  return local >= 0 && local < range.ts.tilecount
+function tilesetForValidGid(ranges: { ts: TmxTileset; nextFirstgid: number }[], gid: number) {
+  const ts = ranges.find((r) => gid >= r.ts.firstgid && gid < r.nextFirstgid)?.ts
+  if (ts && (ts.tilecount <= 0 || gid - ts.firstgid < ts.tilecount)) return ts
 }
 
 function validUnitTeam(team: string): boolean {

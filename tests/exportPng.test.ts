@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { useEditorStore } from '@/stores/editor'
 import { parseTmx } from '@/tmx/parse'
 import { resolveTsx } from '@/game/builtin'
 import { exportMapPng, pngDimensions } from '@/render/exportPng'
@@ -104,4 +106,109 @@ it('共享缩略纹理，按图层行宽和透明度叠加，换层高亮后重�
   expect(pixels[4 * 4]).toBe(133)
   averageTexture(map, 1, 0)
   expect(putImageData.mock.calls[1][0].data[4 * 4]).toBeLessThan(133)
+})
+
+it('笔画合并到最小矩形，擦除后重新混合下层，撤销重做也只刷新局部', () => {
+  const { putImageData, snapshots } = canvasMock()
+  setActivePinia(createPinia())
+  const store = useEditorStore()
+  store.mapRef = fixture()
+  const draw = () => averageTexture(store.map!, store.rev, -1)
+  draw()
+  store.setTile(0, 1, 1, 0)
+  store.fillRect(0, 0, 1, -3, 1, null)
+  store.commitStroke('擦除')
+  draw()
+  draw()
+  expect(putImageData).toHaveBeenCalledTimes(2)
+  expect(putImageData.mock.calls[1].slice(1)).toEqual([0, 1])
+  expect([...snapshots[1]]).toEqual([133, 134, 132, 255, 11, 13, 8, 255])
+  store.undo()
+  draw()
+  expect([...snapshots[2]]).toEqual(Array(8).fill(255))
+  store.redo()
+  draw()
+  expect(snapshots[3]).toEqual(snapshots[1])
+})
+
+it('对象拖动不刷新地形，图层显隐与笔触同帧时仍整图重绘', () => {
+  const { putImageData, snapshots } = canvasMock()
+  setActivePinia(createPinia())
+  const store = useEditorStore()
+  store.mapRef = fixture()
+  store.map!.layers[3].visible = false
+  const draw = () => averageTexture(store.map!, store.rev, -1)
+  draw()
+  store.nudgeObject(4, 3, { x: 12 })
+  draw()
+  expect(store.validationRev).toBe(0)
+  expect(putImageData).toHaveBeenCalledTimes(1)
+  store.setTile(0, 0, 0, 0)
+  store.toggleLayerVisible(0)
+  store.setTile(1, 0, 0, 105)
+  draw()
+  expect(snapshots[1].length).toBe(4 * 2 * 4)
+  expect(snapshots[1][0]).toBe(133)
+  expect(snapshots[1][12]).toBe(11)
+  store.resizeMap(10, 11)
+  draw()
+  expect(snapshots[2].length).toBe(10 * 11 * 4)
+})
+
+it('油桶只刷新连通范围，图层比画布大时裁掉画布外的笔触', () => {
+  const { putImageData, snapshots } = canvasMock()
+  setActivePinia(createPinia())
+  const store = useEditorStore()
+  store.mapRef = fixture()
+  const ground = store.map!.layers[0]
+  if (ground.kind !== 'tile') throw new Error('需要地形层')
+  ground.data.set([1, 1, 2, 1, 1, 2, 2, 1])
+  const draw = () => averageTexture(store.map!, store.rev, -1)
+  draw()
+  store.bucketFill(0, 1, 1, null)
+  store.commitStroke('油桶')
+  draw()
+  expect(putImageData.mock.calls[1].slice(1)).toEqual([1, 0])
+  expect(snapshots[1].length).toBe(16)
+  store.map!.width = 3
+  draw()
+  store.setTile(0, 3, 1, 2)
+  draw()
+  expect(putImageData).toHaveBeenCalledTimes(3)
+})
+
+it('原尺寸地形分批复用图块，末批空格不残留，半透明覆盖层仍由画布合成', async () => {
+  const { drawImage, putImageData, snapshots } = canvasMock()
+  const map = fixture()
+  map.width = map.height = 64
+  map.layers = map.layers.slice(0, 2)
+  for (const layer of map.layers) {
+    if (layer.kind !== 'tile') throw new Error('需要地形层')
+    layer.width = layer.height = 64
+    layer.data = new Uint32Array(4096).fill(1)
+    layer.data[60 * 64] = 0
+  }
+  await exportMapPng(map, 'dense')
+  expect(putImageData).toHaveBeenCalledTimes(7)
+  expect(putImageData.mock.calls[6].slice(1)).toEqual([0, 1200, 0, 0, 1280, 80])
+  expect(snapshots[6][3]).toBe(0)
+  expect(snapshots[6][20 * 4 + 3]).toBe(255)
+  expect(drawImage.mock.calls.filter(call => call[0] === map.tilesets[0].bitmap)).toHaveLength(4095 + 4)
+})
+
+it('半透明底层和大于 12 像素的缩放图块沿用画布原生采样', async () => {
+  const { putImageData, drawImage } = canvasMock()
+  const map = fixture()
+  map.layers = map.layers.slice(0, 1)
+  const ground = map.layers[0]
+  if (ground.kind !== 'tile') throw new Error('需要地形层')
+  ground.data = new Uint32Array(4096).fill(1)
+  ground.width = ground.height = map.width = map.height = 64
+  ground.opacity = 0.75
+  await exportMapPng(map, 'opacity')
+  ground.opacity = 1
+  map.width = map.height = 256
+  await exportMapPng(map, 'scaled')
+  expect(putImageData).not.toHaveBeenCalled()
+  expect(drawImage).toHaveBeenCalledTimes(8192)
 })

@@ -533,7 +533,7 @@ onBeforeUnmount(() => {
 
     <NewMapDialog v-if="showNewMap" @close="showNewMap = false" />
     <MapSettingsDialog v-if="showSettings" @close="showSettings = false" />
-    <ValidationPanel v-if="showValidation" @close="showValidation = false" @jump-tile="onJumpTile" />
+    <ValidationPanel v-if="showValidation" :issues="validation" @close="showValidation = false" @jump-tile="onJumpTile" />
     <TutorialGuide :open="showTutorial" @close="showTutorial = false" />
     <AboutDialog v-if="showAbout" @close="showAbout = false" />
 

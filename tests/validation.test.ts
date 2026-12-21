@@ -4,6 +4,25 @@ import { resolveTsx } from '@/game/builtin'
 import { validateMap } from '@/game/validation'
 
 describe('地图校验', () => {
+  it('交错 GID 按层校验，翻转位不重复检查，高编号仍定位到首个无效格', () => {
+    const map = parseTmx(`<map orientation="orthogonal" width="5" height="1" tilewidth="20" tileheight="20">
+      <tileset firstgid="1" name="tiles" tilecount="2" columns="2" tilewidth="20" tileheight="20">
+        <image source="tiles.png" width="40" height="20"/>
+        <tile id="0"><properties><property name="unit" value="builder"/></properties></tile>
+      </tileset>
+      <layer name="Ground" width="5" height="1"><data encoding="csv">1,2,2147483649,2,65537</data></layer>
+      <layer name="Units" width="5" height="1"><data encoding="csv">2,1,2,1,1</data></layer>
+    </map>`, resolveTsx)
+    let reads = 0
+    const props = map.tilesets[0].tileProperties
+    const unit = props[0]
+    Object.defineProperty(props, 0, { get() { reads++; return unit } })
+    const issues = validateMap(map)
+    expect(issues.filter(i => i.id.startsWith('unit-tile-no-team')).map(i => i.tileX)).toEqual([0, 1])
+    expect(issues.find(i => i.id.startsWith('invalid-tile-gid'))?.tileX).toBe(4)
+    expect(reads).toBe(2)
+  })
+
   it('缺少 Ground / Items / map_info 时给出错误与警告', () => {
     const xml = `<?xml version="1.0"?>
 <map version="1.2" orientation="orthogonal" width="2" height="2" tilewidth="20" tileheight="20" nextobjectid="1">
