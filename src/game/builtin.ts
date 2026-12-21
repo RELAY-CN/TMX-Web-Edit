@@ -26,6 +26,23 @@ export interface TsxDef {
 const tsxMap: Record<string, TsxDef> = manifest.tsx as unknown as Record<string, TsxDef>
 const imageSet = new Set<string>(manifest.images as string[])
 
+// 游戏用确切的文件名和局部索引识别地形变体。重排图集也可能让普通图块误命中这些索引。
+const terrainVariants = new Map([['shallowwater.png', 5], ['deepwater.png', 2], ['water.png', 2],
+  ['longgrass.png', 3], ['mountain.png', 3], ['snow.png', 2]])
+
+export function hasTileVariants(ts: TmxTileset) {
+  return ts.image === 'stone.png' || terrainVariants.has(ts.image) ||
+    Object.values(ts.tileProperties).some(props => 'randomTileBy' in props)
+}
+
+export function tileVariantRule(ts: TmxTileset, local: number) {
+  const props = ts.tileProperties[local] ?? {}
+  const stone = local === 7 && ts.image === 'stone.png'
+  const count = Number(props.randomTileBy ?? (stone ? 4 : local === 0 ? terrainVariants.get(ts.image) ?? 0 : 0))
+  const offset = Number((props.randomTileBy !== undefined ? props.randomTileFixedOffset : undefined) ?? (stone ? 23 : 0))
+  return { count, offset }
+}
+
 /** 是否游戏内置图片（按文件名，大小写不敏感） */
 export function isBuiltinImage(filename: string): boolean {
   return imageSet.has(filename.toLowerCase())

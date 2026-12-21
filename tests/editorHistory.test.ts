@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useEditorStore } from '@/stores/editor'
 import { parseTmx } from '@/tmx/parse'
@@ -19,6 +19,75 @@ function editor() {
 
 describe('编辑历史与当前选择', () => {
   beforeEach(() => setActivePinia(createPinia()))
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('补图和导入解码失败时保留原地图、外部引用和历史', async () => {
+    const store = editor()
+    const ts = store.map!.tilesets[0]
+    ts.source = 'missing.tsx'
+    ts.missing = true
+    const before = store.exportTmxText()
+    vi.stubGlobal('createImageBitmap', vi.fn().mockRejectedValue(new Error('bad png')))
+    const bad = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+    await expect(store.attachImageToTileset(0, bad)).rejects.toThrow(/PNG/)
+    await expect(store.importCustomTileset('bad', bad)).rejects.toThrow(/PNG/)
+    expect(store.exportTmxText()).toBe(before)
+    expect(store.canUndo).toBe(false)
+    expect(store.dirty).toBe(false)
+  })
+
+  it('补图撤销恢复来源和完整几何，重做立即复用已解码位图', async () => {
+    const store = editor()
+    const ts = store.map!.tilesets[0]
+    Object.assign(ts, { source: 'missing.tsx', missing: true, tilecount: 0, columns: 0 })
+    const original = { ...ts, properties: { ...ts.properties } }
+    const bitmap = { width: 40, height: 20 }
+    const decode = vi.fn().mockResolvedValue(bitmap)
+    vi.stubGlobal('createImageBitmap', decode)
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+    await store.attachImageToTileset(0, png)
+    expect(ts.source).toBeUndefined()
+    expect(ts.bitmap).toBe(bitmap)
+    expect(ts.tilecount).toBe(2)
+    expect(store.exportTmxText()).toContain('embedded_png')
+    store.undo()
+    expect(ts).toEqual(original)
+    store.redo()
+    expect(ts.bitmap).toBe(bitmap)
+    expect([ts.columns, ts.imagewidth, ts.imageheight]).toEqual([2, 40, 20])
+    expect(decode).toHaveBeenCalledTimes(1)
+  })
+
+  it('导入校验图块尺寸，解码等待期间切换地图不会写入新地图历史', async () => {
+    const store = editor()
+    vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue({ width: 40, height: 20 }))
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+    await expect(store.importCustomTileset('bad', png, 0)).rejects.toThrow(/尺寸/)
+    await expect(store.importCustomTileset('bad', png, 20, -1)).rejects.toThrow(/间距/)
+    await expect(store.importCustomTileset('bad', png, 50)).rejects.toThrow(/尺寸/)
+    const pending = store.importCustomTileset('old', png)
+    store.mapRef = parseTmx(xml)
+    await expect(pending).rejects.toThrow(/地图/)
+    expect(store.map!.tilesets).toHaveLength(1)
+    expect(store.canUndo).toBe(false)
+  })
+
+  it('多行矩形撤销同时覆盖单色、只有末行异色和局部裁剪', () => {
+    const store = editor()
+    store.resizeMap(10, 10)
+    const data = store.activeLayer!.data
+    data.fill(0x80000001)
+    data[98] = 3
+    const before = data.slice()
+    store.fillRect(0, 1, 2, 8, 12, null)
+    store.fillRect(0, 1, 2, 8, 9, { w: 1, h: 1, gids: [5] })
+    store.commitStroke('重叠矩形')
+    expect([...data.slice(90)]).toEqual([0x80000001, 5, 5, 5, 5, 5, 5, 5, 5, 0x80000001])
+    store.undo()
+    expect(data).toEqual(before)
+    store.redo()
+    expect(data[98]).toBe(5)
+  })
 
   it('批量填充裁剪后仍按原点平铺，交叠笔画按逆序撤销', () => {
     const store = editor()

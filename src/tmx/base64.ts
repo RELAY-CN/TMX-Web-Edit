@@ -1,5 +1,8 @@
 /** base64 与二进制互转（大数据量友好，避免逐字符 atob 拼接的内存峰值问题） */
 
+/** TMX 按小端存储 GID，同字节序的平台可直接复用二进制视图。 */
+export const LITTLE_ENDIAN = new Uint8Array(Uint32Array.of(1).buffer)[0] === 1
+
 export function base64ToBytes(b64: string): Uint8Array {
   const clean = b64.replace(/[^A-Za-z0-9+/=]/g, '')
   const bin = atob(clean)

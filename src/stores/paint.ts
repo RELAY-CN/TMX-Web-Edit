@@ -12,6 +12,16 @@ function sampler(stamp: Stamp | null) {
   return (x: number, y: number) => gids[(y % h) * w + (x % w)]
 }
 
+function isUniform(layer: TmxLayer, start: number, width: number, height: number, original: number) {
+  const { data } = layer
+  for (let y = 0; y < height; y++, start += layer.width) {
+    for (let i = start; i < start + width; i++) {
+      if (data[i] !== original) return false
+    }
+  }
+  return true
+}
+
 export function paintRect(layer: TmxLayer, x0: number, y0: number, x1: number, y1: number, stamp: Stamp | null): TilePatch | undefined {
   const ox = Math.min(x0, x1)
   const oy = Math.min(y0, y1)
@@ -21,22 +31,34 @@ export function paintRect(layer: TmxLayer, x0: number, y0: number, x1: number, y
   const height = Math.min(layer.height - 1, Math.max(y0, y1)) - top + 1
   if (width <= 0 || height <= 0) return
   const sample = sampler(stamp)
-  const before = new Uint32Array(width * height)
-  let changed = false
-  for (let row = 0; row < height; row++) {
-    const start = (top + row) * layer.width + left
-    before.set(layer.data.subarray(start, start + width), row * width)
-    for (let x = 0; x < width && !changed; x++) {
-      changed = layer.data[start + x] !== sample(left + x - ox, top + row - oy)
+  const solid = !stamp || (stamp.w === 1 && stamp.h === 1)
+  const first = top * layer.width + left
+  const original = layer.data[first]
+  // 单色区域只保存一个撤销值，避免每次全图填充都复制整层。
+  const uniform = isUniform(layer, first, width, height, original)
+  if (solid && uniform && original === sample(0, 0)) return
+  if (!solid) {
+    let changed = false
+    for (let row = 0; row < height && !changed; row++) {
+      const start = first + row * layer.width
+      for (let x = 0; x < width && !changed; x++) {
+        changed = layer.data[start + x] !== sample(left + x - ox, top + row - oy)
+      }
+    }
+    if (!changed) return
+  }
+  const before = uniform ? null : new Uint32Array(width * height)
+  if (before) {
+    for (let row = 0; row < height; row++) {
+      const start = first + row * layer.width
+      before.set(layer.data.subarray(start, start + width), row * width)
     }
   }
-  if (!changed) return
-  const solid = !stamp || (stamp.w === 1 && stamp.h === 1)
   const patch: TilePatch = (undo) => {
     for (let row = 0; row < height; row++) {
-      const start = (top + row) * layer.width + left
-      if (undo) layer.data.set(before.subarray(row * width, (row + 1) * width), start)
-      else if (solid) layer.data.fill(sample(0, 0), start, start + width)
+      const start = first + row * layer.width
+      if (undo && before) layer.data.set(before.subarray(row * width, (row + 1) * width), start)
+      else if (undo || solid) layer.data.fill(undo ? original : sample(0, 0), start, start + width)
       else for (let x = 0; x < width; x++) layer.data[start + x] = sample(left + x - ox, top + row - oy)
     }
   }
@@ -44,15 +66,7 @@ export function paintRect(layer: TmxLayer, x0: number, y0: number, x1: number, y
   return patch
 }
 
-export function floodFill(layer: TmxLayer, x: number, y: number, stamp: Stamp | null): TilePatch | undefined {
-  const { width, height, data } = layer
-  if (x < 0 || y < 0 || x >= width || y >= height) return
-  const seed = y * width + x
-  const target = data[seed]
-  const sample = sampler(stamp)
-  const solid = !stamp || (stamp.w === 1 && stamp.h === 1)
-  if (solid && sample(0, 0) === target) return
-
+function fillSpans({ width, data }: TmxLayer, seed: number, target: number) {
   // 扫描线同时作为队列和撤销范围。图章可能含原色，不能拿写入后的颜色判断是否访问过。
   const seen = new Uint8Array(data.length)
   const spans: number[] = []
@@ -73,6 +87,20 @@ export function floodFill(layer: TmxLayer, x: number, y: number, stamp: Stamp | 
       if (i + width < data.length && matches(i + width)) enqueue(i + width)
     }
   }
+  return spans
+}
+
+export function floodFill(layer: TmxLayer, x: number, y: number, stamp: Stamp | null): TilePatch | undefined {
+  const { width, height } = layer
+  if (x < 0 || y < 0 || x >= width || y >= height) return
+  const seed = y * width + x
+  const target = layer.data[seed]
+  const sample = sampler(stamp)
+  const solid = !stamp || (stamp.w === 1 && stamp.h === 1)
+  if (solid && sample(0, 0) === target) return
+
+  // 历史只引用扫描线，让访问标记随搜索结束释放。
+  const spans = fillSpans(layer, seed, target)
   let changed = solid
   const patch: TilePatch = (undo) => {
     for (let n = 0; n < spans.length; n += 2) {

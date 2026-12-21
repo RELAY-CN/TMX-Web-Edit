@@ -17,7 +17,8 @@ function baseStrip(ctx: CanvasRenderingContext2D, width: number, tw: number, th:
   const tileCanvas = document.createElement('canvas')
   tileCanvas.width = Math.ceil(tw)
   tileCanvas.height = Math.ceil(th)
-  const scratch = tileCanvas.getContext('2d', { willReadFrequently: true })!
+  const scratch = tileCanvas.getContext('2d', { willReadFrequently: true })
+  if (!scratch) throw new Error('浏览器无法分配 PNG 图块缓冲区')
   scratch.imageSmoothingQuality = 'high'
   const strip = ctx.createImageData(width, tileCanvas.height)
   const dst = new Uint32Array(strip.data.buffer)
@@ -34,7 +35,10 @@ function baseStrip(ctx: CanvasRenderingContext2D, width: number, tw: number, th:
         if (!drawTile(scratch, tile, gid, 0, 0, dw, dh, x, y)) return false
         pixels = new Uint32Array(scratch.getImageData(0, 0, dw, dh).data.buffer)
         if (entries < 4096) {
-          if (!sizes) cache.set(gid, sizes = new Map())
+          if (!sizes) {
+            sizes = new Map()
+            cache.set(gid, sizes)
+          }
           sizes.set(key, pixels)
           entries++
         }
@@ -134,7 +138,8 @@ export async function exportMapPng(map: TmxMap, name: string, images: Record<str
       ctx.globalAlpha = layer.opacity
       const cols = Math.min(map.width, layer.width)
       const rows = Math.min(map.height, layer.height)
-      const strip = firstLayer && layer.opacity === 1 && !units && tw >= 1 && th >= 1 && tw <= 12 && th <= 12
+      const strip = firstLayer && layer.opacity === 1 && !units && ctx.imageSmoothingEnabled &&
+        tw >= 1 && th >= 1 && tw <= 12 && th <= 12
         ? baseStrip(ctx, width, tw, th) : null
       firstLayer = false
       for (let y = 0; y < rows; y++) {

@@ -2,6 +2,7 @@
  * 地图校验 —— 对照游戏 TiledMap / MissionEngine 硬性要求，输出可定位的问题列表。
  */
 import { analyzeEmbeddedTilesetUsage, isEmbeddedCustomTileset } from '@/tmx/optimize'
+import { hasTileVariants } from './builtin'
 import type { TmxMap, TmxTileset } from '@/tmx/types'
 import { isObjectGroup, isTileLayer, rawGid } from '@/tmx/types'
 import { MISSION_TRIGGER_TYPES } from '@/game/triggers'
@@ -108,9 +109,12 @@ export function validateMap(map: TmxMap | null): ValidationIssue[] {
     let reportedUnitTileInvalidTeam = false
     let reportedGroundUnitTile = false
     let reportedUnitsLayerNonUnit = false
+    let lastGid = 0
     for (let i = 0; i < l.data.length; i++) {
       const gid = rawGid(l.data[i])
-      if (gid === 0) continue
+      // 同层相同 GID 的检查结果一致，每类问题只报告第一次命中。
+      if (gid === 0 || gid === lastGid) continue
+      lastGid = gid
       const range = tileRanges.find((r) => gid >= r.ts.firstgid && gid < r.nextFirstgid)
       const localId = range ? gid - range.ts.firstgid : -1
       const validGid = Boolean(range && (range.ts.tilecount <= 0 || localId < range.ts.tilecount))
@@ -388,9 +392,10 @@ export function validateMap(map: TmxMap | null): ValidationIssue[] {
     }
   })
 
+  if (!map.tilesets.some(isEmbeddedCustomTileset)) return issues
   for (const plan of analyzeEmbeddedTilesetUsage(map)) {
     const ts = map.tilesets[plan.tilesetIndex]
-    if (!isEmbeddedCustomTileset(ts)) continue
+    if (!plan.eligible || hasTileVariants(ts)) continue
     if (plan.usedLocalIds.length > 0 && plan.unusedTileCount > 0) {
       issues.push({
         id: `custom-tileset-unused-${plan.tilesetIndex}`,

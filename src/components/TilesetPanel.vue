@@ -20,6 +20,8 @@ const importName = ref('custom')
 const importTileSize = ref(20)
 const importSpacing = ref(0)
 const importFile = ref<File | null>(null)
+const readingPng = ref(false)
+const pngError = ref('')
 const tileQuery = ref('')
 
 const tilesets = computed(() => {
@@ -210,18 +212,41 @@ function onHover(e: MouseEvent) {
   hoverInfo.value = info
 }
 
-async function doImport() {
-  const f = importFile.value
-  if (!f) return
-  const buf = new Uint8Array(await f.arrayBuffer())
-  await store.importCustomTileset(importName.value || f.name.replace(/\.png$/i, ''), buf, importTileSize.value, importSpacing.value)
+function closeImport() {
+  if (readingPng.value) return
   showImport.value = false
   importFile.value = null
+  pngError.value = ''
+}
+
+async function readPng(file: File, attach = false) {
+  if (readingPng.value) return
+  const map = store.map
+  const index = store.activeTilesetIndex
+  const target = map?.tilesets[index]
+  if (!map || (attach && !target)) return
+  readingPng.value = true
+  pngError.value = ''
+  try {
+    const buf = new Uint8Array(await file.arrayBuffer())
+    if (map !== store.map || (attach && map.tilesets[index] !== target)) {
+      throw new Error('地图或地块集已改变，请重新选择图片')
+    }
+    if (attach) await store.attachImageToTileset(index, buf)
+    else await store.importCustomTileset(importName.value || file.name.replace(/\.png$/i, ''), buf, importTileSize.value, importSpacing.value)
+  } catch (error) {
+    pngError.value = error instanceof Error ? error.message : String(error)
+    return
+  } finally {
+    readingPng.value = false
+  }
+  if (!attach) closeImport()
 }
 
 function onFileChange(e: Event) {
   const input = e.target as HTMLInputElement
   const f = input.files?.[0] ?? null
+  pngError.value = ''
   importFile.value = f
   if (f) importName.value = f.name.replace(/\.png$/i, '')
 }
@@ -235,9 +260,8 @@ async function onAttachFile(e: Event) {
   const input = e.target as HTMLInputElement
   const f = input.files?.[0]
   if (!f) return
-  const buf = new Uint8Array(await f.arrayBuffer())
-  await store.attachImageToTileset(store.activeTilesetIndex, buf)
   input.value = ''
+  await readPng(f, true)
 }
 </script>
 
@@ -247,7 +271,7 @@ async function onAttachFile(e: Event) {
       地块集
       <span class="actions">
         <button class="icon" title="添加游戏内置地块集" @click="showAddBuiltin = true">＋内置</button>
-        <button class="icon" title="导入自定义 PNG 地块集（保存时内嵌进 TMX）" @click="showImport = true">＋导入</button>
+        <button class="icon" title="导入自定义 PNG 地块集（保存时内嵌进 TMX）" :disabled="readingPng" @click="pngError = ''; showImport = true">＋导入</button>
       </span>
     </div>
 
@@ -277,13 +301,14 @@ async function onAttachFile(e: Event) {
     </div>
 
     <div class="ts-body scroll" @mouseleave="onUp">
+      <p v-if="pngError && !showImport" class="missing-tip" role="alert">{{ pngError }}</p>
       <div v-if="tileQuery && !filteredTilesets.length" class="no-match-body">未找到匹配的地块</div>
       <div v-if="activeTs?.missing && (!tileQuery || filteredTilesets.length)" class="missing-tip">
         <p>图片缺失：{{ activeTs.image || activeTs.source || activeTs.name }}</p>
-        <p class="hint">该地块集既不是游戏内置、也没有内嵌数据。补充 PNG 后将自动内嵌进 TMX。</p>
+        <p class="hint">无法加载地块集图片。补充 PNG 后将自动内嵌进 TMX。</p>
         <label class="attach-btn">
-          选择 PNG 补充图片
-          <input type="file" accept="image/png" style="display: none" @change="onAttachFile" />
+          {{ readingPng ? '正在读取…' : '选择 PNG 补充图片' }}
+          <input type="file" accept="image/png" :disabled="readingPng" style="display: none" @change="onAttachFile" />
         </label>
       </div>
       <canvas
@@ -318,33 +343,36 @@ async function onAttachFile(e: Event) {
     </div>
 
     <!-- 导入自定义地块集 -->
-    <div v-if="showImport" class="dialog-mask" @click.self="showImport = false">
+    <div v-if="showImport" class="dialog-mask" @click.self="closeImport">
       <div class="dialog">
         <div class="dialog-header">导入自定义地块集（PNG）</div>
         <div class="dialog-body">
           <div class="form-row">
             <label>PNG 图片</label>
-            <input type="file" accept="image/png" @change="onFileChange" />
+            <input type="file" accept="image/png" :disabled="readingPng" @change="onFileChange" />
             <span class="hint">非游戏官方地块，保存 TMX 时会以 embedded_png(base64) 内嵌，游戏可直接读取</span>
           </div>
           <div class="form-row">
             <label>名称</label>
-            <input v-model="importName" />
+            <input v-model="importName" :disabled="readingPng" />
           </div>
           <div class="form-inline">
             <div class="form-row" style="flex: 1">
               <label>地块尺寸(px)</label>
-              <input v-model.number="importTileSize" type="number" min="1" />
+              <input v-model.number="importTileSize" type="number" min="1" :disabled="readingPng" />
             </div>
             <div class="form-row" style="flex: 1">
               <label>间距(px)</label>
-              <input v-model.number="importSpacing" type="number" min="0" />
+              <input v-model.number="importSpacing" type="number" min="0" :disabled="readingPng" />
             </div>
           </div>
+          <p v-if="pngError" class="missing-tip" role="alert">{{ pngError }}</p>
         </div>
         <div class="dialog-footer">
-          <button @click="showImport = false">取消</button>
-          <button class="primary" :disabled="!importFile" @click="doImport">导入</button>
+          <button :disabled="readingPng" @click="closeImport">取消</button>
+          <button class="primary" :disabled="!importFile || readingPng" @click="importFile && readPng(importFile)">
+            {{ readingPng ? '正在读取…' : '导入' }}
+          </button>
         </div>
       </div>
     </div>

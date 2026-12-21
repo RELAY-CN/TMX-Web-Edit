@@ -1,17 +1,12 @@
 import { tileSourceRect } from '@/tmx/images'
+import { tileVariantRule } from '@/game/builtin'
 import { findTilesetForGid, FLIP_D, FLIP_H, FLIP_V, rawGid, type TmxMap, type TmxObject, type TmxProperties, type TmxTileset } from '@/tmx/types'
 import { getUnitPreview, unitPreviewRotation, unitTileMatches } from '@/game/unitPreview'
 import { isUnitObject } from './objectGeometry'
 
-const variants = new Map([['shallowwater.png', 5], ['deepwater.png', 2], ['water.png', 2],
-  ['longgrass.png', 3], ['mountain.png', 3], ['snow.png', 2]])
-
 function tileInfo(ts: TmxTileset, local: number) {
   const props = ts.tileProperties[local] ?? {}
-  const stone = local === 7 && ts.image === 'stone.png'
-  const count = Number(props.randomTileBy ?? (stone ? 4 : local === 0 ? variants.get(ts.image) ?? 0 : 0))
-  const offset = Number((props.randomTileBy !== undefined ? props.randomTileFixedOffset : undefined) ?? (stone ? 23 : 0))
-  return { ts, local, props, count, offset, src: tileSourceRect(ts, local) }
+  return { ts, local, props, ...tileVariantRule(ts, local), src: tileSourceRect(ts, local) }
 }
 
 export type Tile = ReturnType<typeof tileInfo>

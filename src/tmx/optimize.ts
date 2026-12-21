@@ -3,6 +3,7 @@
  * 自定义 embedded_png 地块集只在导出副本中裁剪，编辑器内的原始地图保持不变。
  */
 import { bytesToBase64 } from './base64'
+import { hasTileVariants } from '@/game/builtin'
 import { tileSourceRect } from './images'
 import type { TmxLayer, TmxMap, TmxObject, TmxObjectGroup, TmxTileset } from './types'
 import { GID_MASK, isObjectGroup, isTileLayer, rawGid } from './types'
@@ -97,7 +98,7 @@ export function analyzeEmbeddedTilesetUsage(map: TmxMap): EmbeddedTilesetUsagePl
   }
 
   const visit = (gid: number | undefined) => {
-    if (gid === undefined || ranges.length === 0) return
+    if (!gid || ranges.length === 0) return
     const g = rawGid(gid)
     let low = 0
     let high = ranges.length - 1
@@ -136,13 +137,8 @@ export function analyzeEmbeddedTilesetUsage(map: TmxMap): EmbeddedTilesetUsagePl
   })
 }
 
-export async function optimizeEmbeddedTilesetsForSerialization(
-  map: TmxMap,
-  encoder: CompactTilesetImageEncoder = encodeCompactTilesetPng,
-): Promise<EmbeddedTilesetOptimizationResult> {
-  const plans = analyzeEmbeddedTilesetUsage(map)
-  const out = cloneMapForSerialization(map)
-  const stats: EmbeddedTilesetOptimizationStats = {
+export function emptyOptimizationStats(): EmbeddedTilesetOptimizationStats {
+  return {
     compactedTilesets: 0,
     removedTilesets: 0,
     skippedTilesets: 0,
@@ -150,15 +146,23 @@ export async function optimizeEmbeddedTilesetsForSerialization(
     beforeEmbeddedBytes: 0,
     afterEmbeddedBytes: 0,
   }
-  const remaps = new Map<number, Map<number, number>>()
+}
+
+export async function optimizeEmbeddedTilesetsForSerialization(
+  map: TmxMap,
+  encoder: CompactTilesetImageEncoder = encodeCompactTilesetPng,
+): Promise<EmbeddedTilesetOptimizationResult> {
+  const plans = analyzeEmbeddedTilesetUsage(map)
+  const out = cloneMapForSerialization(map)
+  const stats = emptyOptimizationStats()
+  const remaps = new Map<number, number>()
   const removed = new Set<number>()
 
   for (const plan of plans) {
     if (!plan.eligible) continue
-    const sourceTs = map.tilesets[plan.tilesetIndex]
     const outTs = out.tilesets[plan.tilesetIndex]
-    const oldEmbedded = sourceTs.properties.embedded_png ?? ''
-    stats.beforeEmbeddedBytes += base64ByteLength(oldEmbedded)
+    const oldSize = base64ByteLength(outTs.properties.embedded_png)
+    stats.beforeEmbeddedBytes += oldSize
 
     if (plan.referencedGids === 0) {
       removed.add(plan.tilesetIndex)
@@ -166,38 +170,30 @@ export async function optimizeEmbeddedTilesetsForSerialization(
       continue
     }
 
-    // 删除零引用地块集不依赖图片解码；只有实际裁剪时才需要 bitmap。
-    if (!plan.hasBitmap) {
+    // 游戏可能按坐标间接引用未写入图层的变体，裁剪或重排会改变实际地形。
+    if (!plan.hasBitmap || !plan.usedLocalIds.length || hasTileVariants(outTs)) {
       stats.skippedTilesets++
-      stats.afterEmbeddedBytes += base64ByteLength(oldEmbedded)
+      stats.afterEmbeddedBytes += oldSize
       continue
     }
 
     const alreadyTight =
-      plan.usedLocalIds.length === sourceTs.tilecount &&
-      sourceTs.spacing === 0 &&
-      sourceTs.margin === 0
+      plan.usedLocalIds.length === outTs.tilecount &&
+      outTs.spacing === 0 &&
+      outTs.margin === 0
     if (alreadyTight) {
-      stats.afterEmbeddedBytes += base64ByteLength(oldEmbedded)
-      continue
-    }
-
-    if (plan.usedLocalIds.length === 0) {
-      stats.skippedTilesets++
-      stats.afterEmbeddedBytes += base64ByteLength(oldEmbedded)
+      stats.afterEmbeddedBytes += oldSize
       continue
     }
 
     const geometry = compactTilesetGeometry(plan.usedLocalIds.length)
-    const encoded = await encoder(sourceTs, plan.usedLocalIds, geometry)
-    const localRemap = new Map<number, number>()
+    const encoded = await encoder(outTs, plan.usedLocalIds, geometry)
     const tileProperties: TmxTileset['tileProperties'] = {}
     plan.usedLocalIds.forEach((oldLocal, newLocal) => {
-      localRemap.set(oldLocal, newLocal)
-      const props = sourceTs.tileProperties[oldLocal]
-      if (props && Object.keys(props).length) tileProperties[newLocal] = { ...props }
+      remaps.set(plan.firstgid + oldLocal, plan.firstgid + newLocal)
+      const props = outTs.tileProperties[oldLocal]
+      if (props && Object.keys(props).length) tileProperties[newLocal] = props
     })
-    remaps.set(plan.tilesetIndex, localRemap)
 
     outTs.spacing = 0
     outTs.margin = 0
@@ -214,7 +210,7 @@ export async function optimizeEmbeddedTilesetsForSerialization(
     stats.afterEmbeddedBytes += base64ByteLength(encoded.embeddedPng)
   }
 
-  if (remaps.size) stats.remappedGids = remapGids(out, map, remaps)
+  if (remaps.size) stats.remappedGids = remapGids(out, remaps)
   if (removed.size) out.tilesets = out.tilesets.filter((_, index) => !removed.has(index))
 
   return { map: out, stats }
@@ -307,20 +303,14 @@ function cloneObject(obj: TmxObject): TmxObject {
   }
 }
 
-function remapGids(out: TmxMap, source: TmxMap, remaps: Map<number, Map<number, number>>): number {
+function remapGids(out: TmxMap, remaps: Map<number, number>): number {
   let changed = 0
   const remap = (gid: number): number => {
-    const g = rawGid(gid)
-    const index = source.tilesets.findIndex((ts, i) => g >= ts.firstgid && g < nextTilesetFirstgid(source, i))
-    if (index < 0) return gid
-    const localRemap = remaps.get(index)
-    if (!localRemap) return gid
-    const local = g - source.tilesets[index].firstgid
-    const nextLocal = localRemap.get(local)
-    if (nextLocal === undefined) return gid
-    const next = ((gid & ~GID_MASK) | (source.tilesets[index].firstgid + nextLocal)) >>> 0
+    if (!gid) return gid
+    const next = remaps.get(rawGid(gid))
+    if (next === undefined) return gid
     changed++
-    return next
+    return ((gid & ~GID_MASK) | next) >>> 0
   }
   for (const layer of out.layers) {
     if (isTileLayer(layer)) {
@@ -332,14 +322,6 @@ function remapGids(out: TmxMap, source: TmxMap, remaps: Map<number, Map<number, 
     }
   }
   return changed
-}
-
-function nextTilesetFirstgid(map: TmxMap, index: number): number {
-  const current = map.tilesets[index]
-  const next = map.tilesets
-    .filter((ts) => ts.firstgid > current.firstgid)
-    .map((ts) => ts.firstgid)
-  return next.length ? Math.min(...next) : Number.POSITIVE_INFINITY
 }
 
 function base64ByteLength(b64: string): number {

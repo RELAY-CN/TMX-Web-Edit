@@ -8,8 +8,8 @@ import type { TmxLayer, TmxMap, TmxObject, TmxObjectGroup, TmxTileset } from '@/
 import { isObjectGroup, isTileLayer } from '@/tmx/types'
 import { parseTmx } from '@/tmx/parse'
 import { serializeTmx } from '@/tmx/serialize'
-import { loadAllTilesetBitmaps, loadTilesetBitmap, syncTilesetGeometry } from '@/tmx/images'
-import { optimizeEmbeddedTilesetsForSerialization, type EmbeddedTilesetOptimizationStats } from '@/tmx/optimize'
+import { loadAllTilesetBitmaps, loadPngBytes, loadTilesetBitmap, syncTilesetGeometry } from '@/tmx/images'
+import { emptyOptimizationStats, isEmbeddedCustomTileset, optimizeEmbeddedTilesetsForSerialization, type EmbeddedTilesetOptimizationStats } from '@/tmx/optimize'
 import { resolveTsx } from '@/game/builtin'
 import { createNewMap, type NewMapOptions } from '@/game/mapFactory'
 import { bytesToBase64 } from '@/tmx/base64'
@@ -229,6 +229,8 @@ export const useEditorStore = defineStore('editor', {
     async exportOptimizedTmxText(): Promise<{ text: string; stats: EmbeddedTilesetOptimizationStats }> {
       const m = this.map
       if (!m) throw new Error('没有打开的地图')
+      // 纯内置地图可同步序列化，完全不需要为异步裁剪保留第二份图层。
+      if (!m.tilesets.some(isEmbeddedCustomTileset)) return { text: serializeTmx(m), stats: emptyOptimizationStats() }
       const result = await optimizeEmbeddedTilesetsForSerialization(m)
       return { text: serializeTmx(result.map), stats: result.stats }
     },
@@ -744,12 +746,8 @@ export const useEditorStore = defineStore('editor', {
     async importCustomTileset(name: string, pngBytes: Uint8Array, tileSize = 20, spacing = 0) {
       const m = this.map
       if (!m) return
-      const b64 = bytesToBase64(pngBytes)
-      const last = m.tilesets[m.tilesets.length - 1]
-      // 与游戏 TiledMap.e(String) 一致：新地块集 firstgid 给足空间
-      const firstgid = last ? Math.max(last.firstgid + Math.max(last.tilecount, 1), lastGidEnd(last)) : 1
-      const ts: TmxTileset = {
-        firstgid,
+      const ts = await embedPng({
+        firstgid: 1,
         name,
         tilewidth: tileSize,
         tileheight: tileSize,
@@ -757,15 +755,15 @@ export const useEditorStore = defineStore('editor', {
         margin: 0,
         tilecount: 0,
         columns: 0,
-        image: sanitizeFilename(name) + '.png',
+        image: '',
         imagewidth: 0,
         imageheight: 0,
-        properties: { embedded_png: b64 },
+        properties: {},
         tileProperties: {},
-        builtin: false,
-      }
-      await loadTilesetBitmap(ts)
-      syncTilesetGeometry(ts)
+      }, pngBytes)
+      if (this.map !== m) throw new Error('地图已切换，未导入地块集')
+      const last = m.tilesets.at(-1)
+      ts.firstgid = last ? lastGidEnd(last) : 1
       m.tilesets.push(ts)
       this.activeTilesetIndex = m.tilesets.length - 1
       const store = this
@@ -796,10 +794,11 @@ export const useEditorStore = defineStore('editor', {
         this.setStatus('未找到内置地块集: ' + tsxPath)
         return
       }
-      const last = m.tilesets[m.tilesets.length - 1]
-      const firstgid = last ? lastGidEnd(last) : 1
-      const ts: TmxTileset = { ...resolved, firstgid, source: tsxPath }
+      const ts: TmxTileset = { ...resolved, firstgid: 1, source: tsxPath }
       await loadTilesetBitmap(ts)
+      if (this.map !== m || m.tilesets.some(t => t.source === tsxPath)) return
+      const last = m.tilesets.at(-1)
+      ts.firstgid = last ? lastGidEnd(last) : 1
       m.tilesets.push(ts)
       this.activeTilesetIndex = m.tilesets.length - 1
       const store = this
@@ -822,34 +821,17 @@ export const useEditorStore = defineStore('editor', {
       if (!m) return
       const ts = m.tilesets[index]
       if (!ts) return
-      const oldEmbedded = ts.properties['embedded_png']
-      const oldBuiltin = ts.builtin
-      const oldMissing = ts.missing
-      ts.properties['embedded_png'] = bytesToBase64(pngBytes)
-      // 内嵌后不再是外部引用（source 引用与内嵌属性互斥，转为内联地块集）
-      const oldSource = ts.source
-      ts.source = undefined
-      await loadTilesetBitmap(ts)
-      syncTilesetGeometry(ts)
-      const store = this
+      const before = { ...ts, source: ts.source, bitmap: ts.bitmap, builtin: ts.builtin, missing: ts.missing }
+      const after = await embedPng(ts, pngBytes)
+      if (this.map !== m || m.tilesets[index] !== ts || ts.properties !== before.properties) {
+        throw new Error('地图或地块集已改变，未替换图片')
+      }
+      // 保留图集对象身份。撤销与重做只切换完整快照，不再异步解码。
+      Object.assign(ts, after)
       this.pushHistory({
         label: '补充地块集图片 ' + ts.name,
-        undo() {
-          if (oldEmbedded === undefined) delete ts.properties['embedded_png']
-          else ts.properties['embedded_png'] = oldEmbedded
-          ts.source = oldSource
-          ts.builtin = oldBuiltin
-          ts.missing = oldMissing
-          ts.bitmap = undefined
-        },
-        redo() {
-          ts.properties['embedded_png'] = bytesToBase64(pngBytes)
-          ts.source = undefined
-          void loadTilesetBitmap(ts).then(() => {
-            syncTilesetGeometry(ts)
-            store.bumpStruct()
-          })
-        },
+        undo() { Object.assign(ts, before) },
+        redo() { Object.assign(ts, after) },
       })
       this.bumpStruct()
       this.setStatus(`已为 ${ts.name} 内嵌图片（保存时写入 embedded_png）`)
@@ -955,6 +937,31 @@ function lastGidEnd(ts: TmxTileset): number {
 
 function sanitizeFilename(s: string): string {
   return s.replace(/[^\w\u4e00-\u9fa5-]+/g, '_') || 'custom'
+}
+
+/** 先校验和解码到独立副本，失败时保留原来的外部引用和位图。 */
+async function embedPng(ts: TmxTileset, bytes: Uint8Array): Promise<TmxTileset> {
+  const { tilewidth, tileheight, spacing, margin } = ts
+  if (![tilewidth, tileheight].every(n => Number.isSafeInteger(n) && n > 0) ||
+      ![spacing, margin].every(n => Number.isSafeInteger(n) && n >= 0)) {
+    throw new Error('图块尺寸必须为正整数，间距和边距必须为非负整数')
+  }
+  if (![137, 80, 78, 71, 13, 10, 26, 10].every((value, i) => bytes[i] === value)) {
+    throw new Error('请选择 PNG 格式的图片')
+  }
+  const bitmap = await loadPngBytes(bytes).catch(cause => {
+    throw new Error('PNG 解码失败，请检查图片是否损坏', { cause })
+  })
+  if (bitmap.width < tilewidth + margin * 2 || bitmap.height < tileheight + margin * 2) {
+    throw new Error('PNG 尺寸不足以容纳一个完整图块')
+  }
+  const next = {
+    ...ts, source: undefined, image: ts.image || sanitizeFilename(ts.name) + '.png',
+    properties: { ...ts.properties, embedded_png: bytesToBase64(bytes) },
+    builtin: false, missing: false, bitmap,
+  }
+  syncTilesetGeometry(next)
+  return next
 }
 
 /** 图块层与图块对象共用 GID，任一引用存在时都不能删除地块集。 */

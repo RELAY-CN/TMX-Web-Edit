@@ -111,6 +111,19 @@ function makeMap(): TmxMap {
 }
 
 describe('embedded tileset 优化', () => {
+  it.each(['randomTileBy', 'stone.png', 'longgrass.png'])('保留 %s 的间接图块和原始索引', async (rule) => {
+    const map = makeMap()
+    const ts = map.tilesets[1]
+    if (rule === 'randomTileBy') ts.tileProperties[0] = { randomTileBy: '2', randomTileFixedOffset: '1' }
+    else ts.image = rule
+    const result = await optimizeEmbeddedTilesetsForSerialization(map, async () => {
+      throw new Error('不能重排变体图集')
+    })
+    expect(result.map.tilesets[1]).toEqual(ts)
+    expect(result.stats.remappedGids).toBe(0)
+    expect(result.stats.removedTilesets).toBe(1)
+  })
+
   it('统计使用情况时每个图层 gid 只读取一次', () => {
     const map = makeMap()
     const ground = map.layers[0]

@@ -3,7 +3,7 @@
  * 兼容游戏支持的编码：base64 + (无压缩|gzip|zlib)，另兼容 Tiled 的 csv。
  */
 import { inflate, ungzip } from 'pako'
-import { base64ToBytes } from './base64'
+import { base64ToBytes, LITTLE_ENDIAN } from './base64'
 import type {
   TmxLayer,
   TmxMap,
@@ -133,6 +133,9 @@ export function decodeLayerData(dataEl: Element, width: number, height: number):
       throw new Error(`不支持的压缩格式: ${compression}（游戏仅支持 base64 + gzip/zlib/无压缩）`)
     }
     checkCount(bytes.length / 4)
+    if (LITTLE_ENDIAN && bytes.byteOffset % 4 === 0) {
+      return new Uint32Array(bytes.buffer, bytes.byteOffset, expected)
+    }
     const arr = new Uint32Array(expected)
     for (let i = 0; i < expected; i++) {
       const o = i * 4

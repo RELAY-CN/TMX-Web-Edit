@@ -6,7 +6,7 @@
  *  - 外部 .tsx 引用 (<tileset source>): 原样保留
  */
 import { deflate } from 'pako'
-import { bytesToBase64, wrapBase64 } from './base64'
+import { bytesToBase64, LITTLE_ENDIAN, wrapBase64 } from './base64'
 import type { TmxLayer, TmxMap, TmxObject, TmxObjectGroup, TmxProperties, TmxTileset } from './types'
 
 function esc(s: string): string {
@@ -120,6 +120,7 @@ function writeTileset(x: Xml, ts: TmxTileset) {
 }
 
 export function encodeLayerData(data: Uint32Array): string {
+  if (LITTLE_ENDIAN) return bytesToBase64(deflate(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)))
   const bytes = new Uint8Array(data.length * 4)
   for (let i = 0; i < data.length; i++) {
     const v = data[i]

@@ -16,11 +16,11 @@ async function loadImageFromUrl(url: string): Promise<HTMLImageElement> {
   })
 }
 
-export async function loadImageFromBase64Png(b64: string): Promise<ImageBitmap | HTMLImageElement> {
-  const bytes = base64ToBytes(b64)
-  const buf = new Uint8Array(bytes.length)
-  buf.set(bytes)
-  const blob = new Blob([buf.buffer as ArrayBuffer], { type: 'image/png' })
+/** 直接使用文件的字节范围，避免导入时先编码再解码 Base64。 */
+export async function loadPngBytes(bytes: Uint8Array): Promise<ImageBitmap | HTMLImageElement> {
+  const data = bytes.buffer instanceof ArrayBuffer
+    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : bytes.slice()
+  const blob = new Blob([data], { type: 'image/png' })
   if ('createImageBitmap' in window) {
     return createImageBitmap(blob)
   }
@@ -37,7 +37,7 @@ export async function loadTilesetBitmap(ts: TmxTileset): Promise<void> {
   const embedded = ts.properties['embedded_png']
   if (embedded && embedded.trim()) {
     try {
-      ts.bitmap = await loadImageFromBase64Png(embedded.replace(/\s+/g, ''))
+      ts.bitmap = await loadPngBytes(base64ToBytes(embedded))
       ts.builtin = false
       ts.missing = false
       syncTilesetGeometry(ts)
@@ -45,8 +45,7 @@ export async function loadTilesetBitmap(ts: TmxTileset): Promise<void> {
     } catch (e) {
       console.warn('embedded_png 解码失败: ' + ts.name, e)
     }
-  }
-  if (ts.image && isBuiltinImage(ts.image)) {
+  } else if (ts.image && isBuiltinImage(ts.image)) {
     try {
       ts.bitmap = await loadImageFromUrl(builtinImageUrl(ts.image))
       ts.builtin = true
@@ -57,6 +56,8 @@ export async function loadTilesetBitmap(ts: TmxTileset): Promise<void> {
       console.warn('内置图片加载失败: ' + ts.image, e)
     }
   }
+  // 损坏的内嵌图不能被同名内置图替代，否则再次保存时会丢失原数据。
+  ts.bitmap = undefined
   ts.builtin = false
   ts.missing = true
 }

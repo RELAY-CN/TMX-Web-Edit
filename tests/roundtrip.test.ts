@@ -24,6 +24,17 @@ function findSampleTmx(): string | null {
 }
 
 describe('TMX 往返', () => {
+  it('序列化仅使用指定的 GID 子视图，保留全部翻转位', () => {
+    const map = parseTmx('<map orientation="orthogonal" width="2" height="1"><layer width="2" height="1"><data encoding="csv">0,0</data></layer></map>')
+    const ground = map.layers[0]
+    if (!isTileLayer(ground)) throw new Error('需要图层')
+    const gids = new Uint32Array([91, 0xe0000001, 0x11223344, 99])
+    ground.data = gids.subarray(1, 3)
+    const out = parseTmx(serializeTmx(map)).layers[0]
+    if (!isTileLayer(out)) throw new Error('需要图层')
+    expect([...out.data]).toEqual([0xe0000001, 0x11223344])
+  })
+
   it('小地图: 构造→序列化→解析 保持一致', () => {
     const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <map version="1.2" orientation="orthogonal" renderorder="right-down" width="4" height="3" tilewidth="20" tileheight="20" nextobjectid="3">
