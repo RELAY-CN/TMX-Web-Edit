@@ -5,8 +5,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useEditorStore } from '@/stores/editor'
-import { isTileLayer } from '@/tmx/types'
-import { gidColor } from '@/render/avgColor'
+import { averageTexture } from '@/render/avgColor'
 
 const props = defineProps<{
   viewX: number
@@ -21,48 +20,19 @@ const emit = defineEmits<{
 }>()
 
 const store = useEditorStore()
-const { rev, structRev, showMinimap } = storeToRefs(store)
+const { rev, showMinimap, activeLayerIndex, highlightActiveLayer } = storeToRefs(store)
 
 const canvasEl = ref<HTMLCanvasElement>()
 const SIZE = 160
 
-let texCanvas: HTMLCanvasElement | null = null
-let texRev = -1
-let texStruct = -1
 let dragging = false
-
-function buildTex() {
-  const m = store.map
-  if (!m) return
-  if (!texCanvas) texCanvas = document.createElement('canvas')
-  if (texCanvas.width !== m.width || texCanvas.height !== m.height) {
-    texCanvas.width = m.width
-    texCanvas.height = m.height
-  }
-  const ctx = texCanvas.getContext('2d')!
-  const img = ctx.createImageData(m.width, m.height)
-  const buf = new Uint32Array(img.data.buffer)
-  buf.fill(0xff10120a)
-  for (const item of m.layers) {
-    if (!isTileLayer(item) || !item.visible) continue
-    for (let i = 0; i < item.data.length; i++) {
-      const c = gidColor(m, item.data[i])
-      if (c !== 0 && (c >>> 24) > 8) buf[i] = c
-    }
-  }
-  ctx.putImageData(img, 0, 0)
-  texRev = rev.value
-  texStruct = structRev.value
-}
 
 function draw() {
   const canvas = canvasEl.value
   const m = store.map
   if (!canvas || !m || !showMinimap.value) return
-  if (texRev !== rev.value || texStruct !== structRev.value || !texCanvas) buildTex()
+  const texture = averageTexture(m, rev.value, highlightActiveLayer.value ? activeLayerIndex.value : -1)
   const ctx = canvas.getContext('2d')!
-  canvas.width = SIZE
-  canvas.height = SIZE
   ctx.fillStyle = '#0b0d08'
   ctx.fillRect(0, 0, SIZE, SIZE)
 
@@ -74,10 +44,8 @@ function draw() {
   const ox = (SIZE - drawW) / 2
   const oy = (SIZE - drawH) / 2
 
-  if (texCanvas) {
-    ctx.imageSmoothingEnabled = false
-    ctx.drawImage(texCanvas, 0, 0, m.width, m.height, ox, oy, drawW, drawH)
-  }
+  ctx.imageSmoothingEnabled = false
+  ctx.drawImage(texture, ox, oy, drawW, drawH)
 
   // 视口矩形
   const vx = ox + props.viewX * scale
@@ -131,7 +99,8 @@ function onUp() {
   dragging = false
 }
 
-watch([rev, structRev, () => props.viewX, () => props.viewY, () => props.viewZoom, showMinimap], draw)
+watch([rev, activeLayerIndex, highlightActiveLayer, () => props.viewX, () => props.viewY,
+  () => props.viewZoom, () => props.canvasW, () => props.canvasH, showMinimap], draw, { flush: 'post' })
 
 onMounted(() => {
   draw()

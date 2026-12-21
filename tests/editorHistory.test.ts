@@ -20,6 +20,60 @@ function editor() {
 describe('编辑历史与当前选择', () => {
   beforeEach(() => setActivePinia(createPinia()))
 
+  it('批量填充裁剪后仍按原点平铺，交叠笔画按逆序撤销', () => {
+    const store = editor()
+    const stamp = { w: 2, h: 1, gids: [1, 0x80000002] }
+    store.fillRect(0, 2, 0, -1, 0, stamp)
+    expect(store.rev).toBe(1)
+    expect([...store.activeLayer!.data]).toEqual([0x80000002, 1])
+    store.applyStamp(0, 1, 0, { ...stamp, gids: [3, 4] })
+    store.commitStroke('笔画')
+    stamp.gids[1] = 7
+    store.undo()
+    expect([...store.activeLayer!.data]).toEqual([0, 0])
+    store.redo()
+    expect([...store.activeLayer!.data]).toEqual([0x80000002, 3])
+  })
+
+  it('油漆桶只填连通区域，图章含原色也能跨行，重复填充不写历史', () => {
+    const store = editor()
+    store.resizeMap(10, 10)
+    const data = store.activeLayer!.data
+    for (let i = 4; i < 100; i += 10) data[i] = 7
+    const before = data.slice()
+    const rev = store.rev
+    store.bucketFill(0, 0, 0, { w: 2, h: 1, gids: [0, 2] })
+    store.commitStroke('油漆桶')
+    expect(store.rev).toBe(rev + 1)
+    expect([...data.slice(90)]).toEqual([0, 2, 0, 2, 7, 0, 0, 0, 0, 0])
+    store.fillRect(0, 0, 0, 3, 9, { w: 2, h: 1, gids: [0, 2] })
+    store.commitStroke('重复')
+    store.undo()
+    expect(data).toEqual(before)
+    store.redo()
+    expect(data[93]).toBe(2)
+  })
+
+  it('调整尺寸和地图属性合为一步，保留原本与地图不同宽的图层', () => {
+    const store = editor()
+    const layer = store.activeLayer!
+    layer.width = 1
+    layer.height = 2
+    layer.data.set([5, 8])
+    store.resizeMap(10, 10, { weather: 'snow' })
+    expect(layer.data[10]).toBe(8)
+    expect(store.map!.properties.weather).toBe('snow')
+    store.toggleLayerVisible(0)
+    store.undo()
+    expect(layer.visible).toBe(true)
+    store.undo()
+    expect([layer.width, layer.height, ...layer.data]).toEqual([1, 2, 5, 8])
+    expect(store.map!.properties).toEqual({})
+    store.redo()
+    expect(layer.data[10]).toBe(8)
+    expect(store.map!.properties.weather).toBe('snow')
+  })
+
   it('移动图层并撤销/重做后，当前图层仍是同一个对象', () => {
     const store = editor()
     const ground = store.activeLayer

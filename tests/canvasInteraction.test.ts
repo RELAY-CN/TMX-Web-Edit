@@ -48,6 +48,18 @@ describe('画布操作保护', () => {
     window.dispatchEvent(new MouseEvent('mouseup', { button, clientX: 50, clientY: 50 }))
   }
 
+  it('快速拖动补齐两次事件之间的格子，整笔可撤销', async () => {
+    store.mapRef = parseTmx('<map orientation="orthogonal" width="10" height="1"><layer name="Ground" width="10" height="1"><data encoding="csv">1,1,1,1,1,1,1,1,1,1</data></layer></map>')
+    store.tool = 'erase'
+    await nextTick()
+    canvas.dispatchEvent(new MouseEvent('mousedown', { clientX: 10, clientY: 50 }))
+    canvas.dispatchEvent(new MouseEvent('mousemove', { clientX: 190, clientY: 50 }))
+    window.dispatchEvent(new MouseEvent('mouseup'))
+    expect([...store.activeLayer!.data]).toEqual(Array(10).fill(0))
+    store.undo()
+    expect([...store.activeLayer!.data]).toEqual(Array(10).fill(1))
+  })
+
   it.each(['fill', 'rect'] as const)('没有图章时左键 %s 不得擦除，右键仍可擦除和撤销', (tool) => {
     store.tool = tool
     click()

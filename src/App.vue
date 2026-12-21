@@ -15,6 +15,8 @@ import TutorialGuide from '@/components/TutorialGuide.vue'
 import AboutDialog from '@/components/AboutDialog.vue'
 import SurvivalTimeline from '@/components/SurvivalTimeline.vue'
 import { validateMap } from '@/game/validation'
+import { useUnitPreviewImages } from '@/game/unitPreview'
+import { exportMapPng } from '@/render/exportPng'
 import { getSurvivalMapInfo } from '@/game/survival'
 import { saveDraft, loadDraft, clearDraft, hasDraft, type DraftMeta } from '@/utils/autosave'
 import { isEditorSaveSnapshotCurrent, type EditorSaveSnapshot } from '@/utils/saveState'
@@ -31,6 +33,8 @@ const showAbout = ref(false)
 const showSurvival = ref(false)
 const errorText = ref('')
 const saving = ref(false)
+const exporting = ref(false)
+const { images: unitImages } = useUnitPreviewImages()
 const rightTab = ref<'objects' | 'units'>('objects')
 const canvasRef = ref<InstanceType<typeof MapCanvas> | null>(null)
 const layoutRef = ref<HTMLElement | null>(null)
@@ -164,6 +168,34 @@ async function openFile() {
   }
 }
 
+function download(blob: Blob, name: string) {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = name
+  try {
+    a.click()
+  } finally {
+    URL.revokeObjectURL(a.href)
+  }
+}
+
+async function saveImage() {
+  const map = store.map
+  if (exporting.value || loading.value || !map) return
+  const name = store.fileName.replace(/\.(tmx|xml)$/i, '') + '.png'
+  exporting.value = true
+  try {
+    const blob = await exportMapPng(map, store.fileName, unitImages.value)
+    if (store.map !== map) return
+    download(blob, name)
+    store.setStatus('已导出 ' + name + '（整图预览，未保存 TMX）')
+  } catch (e) {
+    errorText.value = String((e as Error).message ?? e)
+  } finally {
+    exporting.value = false
+  }
+}
+
 async function saveFile() {
   if (saving.value || !store.map) return
   const snapshot: EditorSaveSnapshot = {
@@ -176,11 +208,8 @@ async function saveFile() {
   try {
     const { text, stats } = await store.exportOptimizedTmxText()
     const blob = new Blob([text], { type: 'application/xml' })
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = snapshot.fileName.endsWith('.tmx') ? snapshot.fileName : snapshot.fileName + '.tmx'
-    a.click()
-    URL.revokeObjectURL(a.href)
+    const name = snapshot.fileName.endsWith('.tmx') ? snapshot.fileName : snapshot.fileName + '.tmx'
+    download(blob, name)
     const optimized =
       stats.compactedTilesets || stats.removedTilesets
         ? `；已优化自定义地块集 ${stats.compactedTilesets} 个，移除未使用 ${stats.removedTilesets} 个`
@@ -195,9 +224,9 @@ async function saveFile() {
       store.dirty = false
       clearDraft()
       draftMeta.value = null
-      store.setStatus('已导出 ' + a.download + '（内置地块仅引用，自定义地块已内嵌' + optimized + '）')
+      store.setStatus('已导出 ' + name + '（内置地块仅引用，自定义地块已内嵌' + optimized + '）')
     } else if (store.map === snapshot.map) {
-      store.setStatus('已导出 ' + a.download + '；保存期间有新修改，当前地图仍需再次保存')
+      store.setStatus('已导出 ' + name + '；保存期间有新修改，当前地图仍需再次保存')
     }
   } catch (e) {
     errorText.value = String((e as Error).message ?? e)
@@ -355,6 +384,10 @@ onBeforeUnmount(() => {
         <button :disabled="loading" @click="openFile">打开 (Ctrl+O)</button>
         <button class="primary" :disabled="!store.map || saving || loading" @click="saveFile">
           {{ saving ? '正在保存…' : '保存 TMX (Ctrl+S)' }}
+        </button>
+        <button :disabled="!store.map || exporting || loading" :aria-busy="exporting"
+          title="在本机生成整图，含出生点、资源点和水印。大图会等比缩小。" @click="saveImage">
+          {{ exporting ? '正在生成…' : '导出 PNG' }}
         </button>
         <button :disabled="!store.map" @click="showSettings = true">地图设置</button>
         <button

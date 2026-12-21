@@ -13,6 +13,7 @@ import { optimizeEmbeddedTilesetsForSerialization, type EmbeddedTilesetOptimizat
 import { resolveTsx } from '@/game/builtin'
 import { createNewMap, type NewMapOptions } from '@/game/mapFactory'
 import { bytesToBase64 } from '@/tmx/base64'
+import { floodFill, paintRect, type TilePatch } from './paint'
 
 export type ToolId = 'pan' | 'brush' | 'erase' | 'rect' | 'fill' | 'picker' | 'object' | 'unit'
 
@@ -35,13 +36,6 @@ export interface UnitPlacePreset {
   customUnit?: string
   /** 若来自 units.tsx 地块，带上 gid 以便画布预览 */
   gid?: number
-}
-
-interface TilePatch {
-  layerIndex: number
-  idx: number
-  before: number
-  after: number
 }
 
 interface HistoryEntry {
@@ -91,7 +85,7 @@ export const useEditorStore = defineStore('editor', {
     history: [] as HistoryEntry[],
     historyIndex: -1,
     /** 当前笔画的补丁缓存（鼠标按下到抬起为一批） */
-    strokePatches: [] as TilePatch[],
+    strokePatches: markRaw([] as TilePatch[]),
 
     statusMessage: '',
     loading: false,
@@ -208,7 +202,7 @@ export const useEditorStore = defineStore('editor', {
       this.stamp = null
       this.clipboard = null
       this.unitPreset = null
-      this.strokePatches = []
+      this.strokePatches = markRaw([])
       // 打开地图默认只激活 Ground 画地形；不预选 Triggers 对象组，
       // 避免右侧面板/对象高亮把注意力拉到触发器层（触发器默认只描边，不铺满遮罩）。
       this.activeLayerIndex = -1
@@ -286,107 +280,47 @@ export const useEditorStore = defineStore('editor', {
       const idx = y * layer.width + x
       const before = layer.data[idx]
       if (before === (gid >>> 0)) return
-      layer.data[idx] = gid >>> 0
-      this.strokePatches.push({ layerIndex, idx, before, after: gid >>> 0 })
+      const after = gid >>> 0
+      layer.data[idx] = after
+      this.strokePatches.push((undo) => { layer.data[idx] = undo ? before : after })
       this.bump(false)
     },
 
-    /** 在 (x,y) 应用图章（brush 工具） */
     applyStamp(layerIndex: number, x: number, y: number, stamp: Stamp) {
-      for (let sy = 0; sy < stamp.h; sy++) {
-        for (let sx = 0; sx < stamp.w; sx++) {
-          const gid = stamp.gids[sy * stamp.w + sx]
-          this.setTile(layerIndex, x + sx, y + sy, gid)
-        }
-      }
+      if (stamp.w === 1 && stamp.h === 1) this.setTile(layerIndex, x, y, stamp.gids[0])
+      else this.fillRect(layerIndex, x, y, x + stamp.w - 1, y + stamp.h - 1, stamp)
     },
 
-    /** 矩形填充（图章平铺） */
     fillRect(layerIndex: number, x0: number, y0: number, x1: number, y1: number, stamp: Stamp | null) {
-      const xa = Math.min(x0, x1)
-      const xb = Math.max(x0, x1)
-      const ya = Math.min(y0, y1)
-      const yb = Math.max(y0, y1)
-      for (let y = ya; y <= yb; y++) {
-        for (let x = xa; x <= xb; x++) {
-          const gid = stamp ? stamp.gids[((y - ya) % stamp.h) * stamp.w + ((x - xa) % stamp.w)] : 0
-          this.setTile(layerIndex, x, y, gid)
-        }
-      }
-    },
-
-    /** 油漆桶（连通区域替换，图章按坐标平铺取样） */
-    bucketFill(layerIndex: number, x: number, y: number, stamp: Stamp | null) {
-      const m = this.map
-      if (!m) return
-      const layer = m.layers[layerIndex]
+      const layer = this.map?.layers[layerIndex]
       if (!layer || !isTileLayer(layer)) return
-      if (x < 0 || y < 0 || x >= layer.width || y >= layer.height) return
-      const w = layer.width
-      const h = layer.height
-      const target = layer.data[y * w + x]
-      const sampleGid = (px: number, py: number) =>
-        stamp ? stamp.gids[(py % stamp.h) * stamp.w + (px % stamp.w)] : 0
-      if (stamp && stamp.w === 1 && stamp.h === 1 && (stamp.gids[0] >>> 0) === target) return
-      if (!stamp && target === 0) return
-
-      const visited = new Uint8Array(w * h)
-      const queue: number[] = [y * w + x]
-      visited[y * w + x] = 1
-      let guard = 0
-      while (queue.length && guard < w * h * 4) {
-        guard++
-        const idx = queue.pop()!
-        const cx = idx % w
-        const cy = Math.floor(idx / w)
-        this.setTile(layerIndex, cx, cy, sampleGid(cx, cy))
-        const push = (nx: number, ny: number) => {
-          if (nx < 0 || ny < 0 || nx >= w || ny >= h) return
-          const nidx = ny * w + nx
-          if (visited[nidx]) return
-          if (layer.data[nidx] !== target) return
-          visited[nidx] = 1
-          queue.push(nidx)
-        }
-        push(cx - 1, cy)
-        push(cx + 1, cy)
-        push(cx, cy - 1)
-        push(cx, cy + 1)
-      }
+      const patch = paintRect(layer, x0, y0, x1, y1, stamp)
+      if (!patch) return
+      this.strokePatches.push(patch)
+      this.bump(false)
     },
 
-    /** 结束一笔，把补丁打包进历史 */
+    bucketFill(layerIndex: number, x: number, y: number, stamp: Stamp | null) {
+      const layer = this.map?.layers[layerIndex]
+      if (!layer || !isTileLayer(layer)) return
+      const patch = floodFill(layer, x, y, stamp)
+      if (!patch) return
+      this.strokePatches.push(patch)
+      this.bump(false)
+    },
+
     commitStroke(label: string) {
       if (!this.strokePatches.length) return
       const patches = this.strokePatches
-      this.strokePatches = []
-      const store = this
-      // 同一格多次修改压缩为首尾值
-      const merged = new Map<string, TilePatch>()
-      for (const p of patches) {
-        const key = p.layerIndex + ':' + p.idx
-        const exist = merged.get(key)
-        if (exist) exist.after = p.after
-        else merged.set(key, { ...p })
-      }
-      const list = Array.from(merged.values())
+      this.strokePatches = markRaw([])
+      // 逆序还原交叠的笔触，避免把整块填充再展开成逐格历史。
       this.pushHistory({
         label,
         undo() {
-          const m = store.map
-          if (!m) return
-          for (const p of list) {
-            const layer = m.layers[p.layerIndex]
-            if (layer && isTileLayer(layer)) layer.data[p.idx] = p.before
-          }
+          for (let i = patches.length - 1; i >= 0; i--) patches[i](true)
         },
         redo() {
-          const m = store.map
-          if (!m) return
-          for (const p of list) {
-            const layer = m.layers[p.layerIndex]
-            if (layer && isTileLayer(layer)) layer.data[p.idx] = p.after
-          }
+          for (const patch of patches) patch(false)
         },
       })
       this.validationRev++
@@ -543,7 +477,13 @@ export const useEditorStore = defineStore('editor', {
       if (!m) return
       const layer = m.layers[index]
       if (!layer) return
-      layer.visible = !layer.visible
+      const visible = layer.visible
+      layer.visible = !visible
+      this.pushHistory({
+        label: '切换图层可见性',
+        undo() { layer.visible = visible },
+        redo() { layer.visible = !visible },
+      })
       this.bumpStruct()
     },
 
@@ -942,64 +882,40 @@ export const useEditorStore = defineStore('editor', {
     },
 
     // ---------------- 地图属性 ----------------
-    resizeMap(newW: number, newH: number) {
+    resizeMap(newW: number, newH: number, properties?: Record<string, string>) {
       const m = this.map
       if (!m) return
-      const oldW = m.width
-      const oldH = m.height
-      if (newW === oldW && newH === oldH) return
-      const snapshots: { layer: TmxLayer; old: Uint32Array }[] = []
-      for (const l of m.layers) {
-        if (!isTileLayer(l)) continue
-        snapshots.push({ layer: l, old: l.data })
-        const next = new Uint32Array(newW * newH)
-        const copyW = Math.min(oldW, newW)
-        const copyH = Math.min(oldH, newH)
-        for (let y = 0; y < copyH; y++) {
-          for (let x = 0; x < copyW; x++) {
-            next[y * newW + x] = l.data[y * oldW + x]
-          }
-        }
-        l.data = next
-        l.width = newW
-        l.height = newH
+      const resized = newW !== m.width || newH !== m.height
+      const nextProps = properties ?? m.properties
+      if (!resized && JSON.stringify(m.properties) === JSON.stringify(nextProps)) return
+      if (resized && ![newW, newH].every(n => Number.isInteger(n) && n >= 10 && n <= 2000)) {
+        throw new RangeError('地图宽高必须是 10 至 2000 的整数')
       }
-      m.width = newW
-      m.height = newH
-      const store = this
-      this.pushHistory({
-        label: `调整地图尺寸 ${newW}x${newH}`,
+      const before = { width: m.width, height: m.height, properties: m.properties }
+      const after = { width: newW, height: newH, properties: { ...nextProps } }
+      // 独立图层可以比地图小，按各自的原始行宽复制，撤销时原样恢复。
+      const snapshots = resized ? m.layers.filter(isTileLayer).map(layer => {
+        const { width, height, data } = layer
+        const next = new Uint32Array(newW * newH)
+        const copyW = Math.min(width, newW)
+        for (let y = 0; y < Math.min(height, newH); y++) {
+          next.set(data.subarray(y * width, y * width + copyW), y * newW)
+        }
+        return { layer, before: { width, height, data }, after: { width: newW, height: newH, data: next } }
+      }) : []
+      const entry = {
+        label: resized ? `调整地图尺寸 ${newW}x${newH}` : '编辑地图属性',
         undo() {
-          const mm = store.map
-          if (!mm) return
-          mm.width = oldW
-          mm.height = oldH
-          for (const s of snapshots) {
-            s.layer.data = s.old
-            s.layer.width = oldW
-            s.layer.height = oldH
-          }
+          Object.assign(m, before)
+          for (const s of snapshots) Object.assign(s.layer, s.before)
         },
         redo() {
-          const mm = store.map
-          if (!mm) return
-          mm.width = newW
-          mm.height = newH
-          for (const s of snapshots) {
-            const next = new Uint32Array(newW * newH)
-            const copyW = Math.min(oldW, newW)
-            const copyH = Math.min(oldH, newH)
-            for (let y = 0; y < copyH; y++) {
-              for (let x = 0; x < copyW; x++) {
-                next[y * newW + x] = s.old[y * oldW + x]
-              }
-            }
-            s.layer.data = next
-            s.layer.width = newW
-            s.layer.height = newH
-          }
+          Object.assign(m, after)
+          for (const s of snapshots) Object.assign(s.layer, s.after)
         },
-      })
+      }
+      entry.redo()
+      this.pushHistory(entry)
       this.bumpStruct()
     },
   },

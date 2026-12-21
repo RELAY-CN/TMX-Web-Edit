@@ -8,13 +8,12 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useEditorStore } from '@/stores/editor'
-import { FLIP_D, FLIP_H, FLIP_V, isObjectGroup, isTileLayer, rawGid } from '@/tmx/types'
-import type { TmxObject, TmxProperties, TmxTileset } from '@/tmx/types'
-import { tileSourceRect } from '@/tmx/images'
-import { gidColor } from '@/render/avgColor'
+import { isObjectGroup, isTileLayer, type TmxObject } from '@/tmx/types'
+import { drawObjectImage, drawTile, drawUnitImage, tileLookup } from '@/render/tiles'
+import { averageTexture } from '@/render/avgColor'
 import { isUnitObject, objectBounds } from '@/render/objectGeometry'
 import { objectColor } from '@/game/triggers'
-import { getUnitPreview, unitPreviewRotation, unitTileMatches, useUnitPreviewImages } from '@/game/unitPreview'
+import { useUnitPreviewImages } from '@/game/unitPreview'
 import Minimap from '@/components/Minimap.vue'
 
 const store = useEditorStore()
@@ -35,16 +34,19 @@ const zoomText = ref('100%')
 const canvasSize = reactive({ w: 0, h: 0 })
 
 let raf = 0
-let needRedraw = true
 function requestRedraw() {
-  needRedraw = true
+  if (raf) return
+  raf = requestAnimationFrame(() => {
+    raf = 0
+    draw()
+  })
 }
 
 // ---------------- 输入状态 ----------------
 let panning = false
 let spaceHeld = false
 let panStart = { x: 0, y: 0, vx: 0, vy: 0 }
-let painting = false
+let painting: { x: number; y: number } | null = null
 let paintButton = 0
 let rectStart: { x: number; y: number } | null = null
 const rectPreview = ref<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
@@ -83,37 +85,6 @@ function canvasPos(e: MouseEvent) {
 }
 
 // ---------------- 渲染 ----------------
-let avgTexCanvas: HTMLCanvasElement | null = null
-let avgTexCtx: CanvasRenderingContext2D | null = null
-let avgTexRev = -1
-let avgTexStructRev = -1
-
-function buildAvgTexture() {
-  const m = store.map
-  if (!m) return
-  if (!avgTexCanvas) {
-    avgTexCanvas = document.createElement('canvas')
-    avgTexCtx = avgTexCanvas.getContext('2d')
-  }
-  if (avgTexCanvas.width !== m.width || avgTexCanvas.height !== m.height) {
-    avgTexCanvas.width = m.width
-    avgTexCanvas.height = m.height
-  }
-  const img = avgTexCtx!.createImageData(m.width, m.height)
-  const buf = new Uint32Array(img.data.buffer)
-  buf.fill(0xff10120a)
-  for (const item of m.layers) {
-    if (!isTileLayer(item) || !item.visible) continue
-    const data = item.data
-    for (let i = 0; i < data.length; i++) {
-      const c = gidColor(m, data[i])
-      if (c !== 0 && (c >>> 24) > 8) buf[i] = c
-    }
-  }
-  avgTexCtx!.putImageData(img, 0, 0)
-  avgTexRev = rev.value
-  avgTexStructRev = structRev.value
-}
 
 function draw() {
   const canvas = canvasEl.value
@@ -141,17 +112,10 @@ function draw() {
   ctx.fillRect(bx, by, mapPxW * z, mapPxH * z)
 
   if (pxPerTile < 8) {
-    // 低缩放：平均色纹理
-    if (avgTexRev !== rev.value || avgTexStructRev !== structRev.value || !avgTexCanvas) buildAvgTexture()
-    if (avgTexCanvas) {
-      ctx.imageSmoothingEnabled = pxPerTile < 2
-      ctx.drawImage(
-        avgTexCanvas,
-        0, 0, m.width, m.height,
-        bx, by, mapPxW * z, mapPxH * z,
-      )
-      ctx.imageSmoothingEnabled = false
-    }
+    const texture = averageTexture(m, rev.value, highlightActiveLayer.value ? store.activeLayerIndex : -1)
+    ctx.imageSmoothingEnabled = pxPerTile < 2
+    ctx.drawImage(texture, bx, by, mapPxW * z, mapPxH * z)
+    ctx.imageSmoothingEnabled = false
   } else {
     // 高缩放：绘制真实地块（只画可见区域）
     ctx.imageSmoothingEnabled = false
@@ -163,17 +127,17 @@ function draw() {
 
     for (let li = 0; li < m.layers.length; li++) {
       const item = m.layers[li]
-      if (!isTileLayer(item) || !item.visible) continue
+      if (!isTileLayer(item) || !item.visible || item.opacity <= 0) continue
       const dim = highlightActiveLayer.value && activeIdx >= 0 && li !== activeIdx
       ctx.globalAlpha = (dim ? 0.35 : 1) * (item.opacity ?? 1)
       const data = item.data
       const lw = item.width
-      for (let ty = y0; ty <= y1; ty++) {
+      for (let ty = y0; ty <= y1 && ty < item.height; ty++) {
         const rowOff = ty * lw
-        for (let tx = x0; tx <= x1; tx++) {
+        for (let tx = x0; tx <= x1 && tx < lw; tx++) {
           const gid = data[rowOff + tx]
           if (gid === 0) continue
-          drawTile(ctx, m, gid, (tx * tw - view.x) * z, (ty * th - view.y) * z, tw * z, th * z)
+          drawPreviewTile(ctx, gid, (tx * tw - view.x) * z, (ty * th - view.y) * z, tw * z, th * z, tx, ty)
         }
       }
       ctx.globalAlpha = 1
@@ -210,80 +174,17 @@ function draw() {
   drawToolPreview(ctx, z, tw, th)
 }
 
-const gidToTilesetCache = new Map<number, TmxTileset | null>()
-watch([structRev], () => gidToTilesetCache.clear())
+const lookup = computed(() => {
+  void structRev.value
+  return tileLookup(store.map!)
+})
 
-function findTs(gid: number): TmxTileset | null {
-  const m = store.map!
-  const g = rawGid(gid)
-  let ts = gidToTilesetCache.get(g)
-  if (ts !== undefined) return ts
-  ts = null
-  for (const t of m.tilesets) {
-    if (t.firstgid <= g && (!ts || t.firstgid > ts.firstgid)) ts = t
-  }
-  gidToTilesetCache.set(g, ts)
-  return ts
-}
-
-function drawTile(
-  ctx: CanvasRenderingContext2D,
-  m: NonNullable<typeof store.map>,
-  gid: number,
-  dx: number,
-  dy: number,
-  dw: number,
-  dh: number,
-) {
-  const ts = findTs(gid)
-  if (!ts || !ts.bitmap) {
-    // 缺失地块：紫色占位
+function drawPreviewTile(ctx: CanvasRenderingContext2D, gid: number, x: number, y: number,
+  w: number, h: number, tx = 0, ty = 0) {
+  if (!drawTile(ctx, lookup.value(gid), gid, x, y, w, h, tx, ty)) {
     ctx.fillStyle = '#5a2a6a'
-    ctx.fillRect(dx, dy, dw, dh)
-    return
+    ctx.fillRect(x, y, w, h)
   }
-  const local = rawGid(gid) - ts.firstgid
-  const src = tileSourceRect(ts, local)
-  const flipH = (gid & FLIP_H) !== 0
-  const flipV = (gid & FLIP_V) !== 0
-  const flipD = (gid & FLIP_D) !== 0
-  if (!flipH && !flipV && !flipD) {
-    ctx.drawImage(ts.bitmap, src.x, src.y, src.w, src.h, dx, dy, dw, dh)
-    return
-  }
-  ctx.save()
-  ctx.translate(dx + dw / 2, dy + dh / 2)
-  if (flipD) {
-    ctx.rotate(Math.PI / 2)
-    ctx.scale(1, -1)
-  }
-  ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1)
-  ctx.drawImage(ts.bitmap, src.x, src.y, src.w, src.h, -dw / 2, -dh / 2, dw, dh)
-  ctx.restore()
-}
-
-function drawUnitImage(ctx: CanvasRenderingContext2D, properties: TmxProperties, x: number, y: number, w: number, h: number, rotation = 0): boolean {
-  const preview = getUnitPreview(properties)
-  const bitmap = preview && unitImages.value[preview.tileset.image]
-  if (!preview || !bitmap) return false
-  const src = tileSourceRect(preview.tileset, preview.localId)
-  // 保持原图宽高比，并让旋转后的图像仍落在对象边界内。
-  const angle = rotation * Math.PI / 180
-  const c = Math.abs(Math.cos(angle))
-  const s = Math.abs(Math.sin(angle))
-  const scale = Math.min(w / (src.w * c + src.h * s), h / (src.w * s + src.h * c))
-  const iw = src.w * scale
-  const ih = src.h * scale
-  if (rotation % 360 === 0) {
-    ctx.drawImage(bitmap, src.x, src.y, src.w, src.h, x + (w - iw) / 2, y + (h - ih) / 2, iw, ih)
-  } else {
-    ctx.save()
-    ctx.translate(x + w / 2, y + h / 2)
-    ctx.rotate(angle)
-    ctx.drawImage(bitmap, src.x, src.y, src.w, src.h, -iw / 2, -ih / 2, iw, ih)
-    ctx.restore()
-  }
-  return true
 }
 
 function drawObjects(ctx: CanvasRenderingContext2D, z: number) {
@@ -305,23 +206,12 @@ function drawObjects(ctx: CanvasRenderingContext2D, z: number) {
       const col = objectColor(o.type, o.name)
       const selected = isActiveGroup && o.id === selectedObjectId.value
 
-      let hasUnitImage = false
       const isGameUnit = isUnitObject(o)
-      if (isGameUnit) {
-        // 游戏导出的单位即使带 gid 也使用矩形中心；生成形态与队伍以属性为准。
-        const preview = getUnitPreview(o.properties)
-        hasUnitImage = drawUnitImage(ctx, o.properties, sx, sy, sw, sh, unitPreviewRotation(o))
-        if (!preview && o.gid) {
-          const ts = findTs(o.gid)
-          const local = ts ? rawGid(o.gid) - ts.firstgid : -1
-          if (ts?.bitmap && local >= 0 && local < ts.tilecount && unitTileMatches(o.properties, ts.tileProperties[local] ?? {})) {
-            drawTile(ctx, m, o.gid, sx, sy, sw, sh)
-            hasUnitImage = true
-          }
-        }
-      } else if (o.gid) {
-        // 无单位属性的普通 TMX 图块仍使用左下角锚点。
-        drawTile(ctx, m, o.gid, sx, sy, sw, sh)
+      const drawn = drawObjectImage(ctx, unitImages.value, lookup.value, o, sx, sy, sw, sh)
+      const hasUnitImage = isGameUnit && drawn
+      if (o.gid && !isGameUnit && !drawn) {
+        ctx.fillStyle = '#5a2a6a'
+        ctx.fillRect(sx, sy, sw, sh)
       }
 
       ctx.lineWidth = selected ? 2 : 1
@@ -380,8 +270,8 @@ function drawToolPreview(ctx: CanvasRenderingContext2D, z: number, tw: number, t
     const sy = (hov.y * th - view.y) * z
     ctx.globalAlpha = 0.55
     if (unitPreset.value.gid) {
-      drawTile(ctx, m, unitPreset.value.gid, sx, sy, tw * z, th * z)
-    } else if (!drawUnitImage(ctx, {
+      drawPreviewTile(ctx, unitPreset.value.gid, sx, sy, tw * z, th * z)
+    } else if (!drawUnitImage(ctx, unitImages.value, {
       ...(unitPreset.value.customUnit ? { customUnit: unitPreset.value.customUnit } : { unit: unitPreset.value.unit }),
       team: unitPreset.value.team,
     }, sx, sy, tw * z, th * z)) {
@@ -421,7 +311,7 @@ function drawToolPreview(ctx: CanvasRenderingContext2D, z: number, tw: number, t
       for (let xx = 0; xx < stamp.w; xx++) {
         const gid = stamp.gids[yy * stamp.w + xx]
         if (!gid) continue
-        drawTile(ctx, m, gid, sx + xx * tw * z, sy + yy * th * z, tw * z, th * z)
+        drawPreviewTile(ctx, gid, sx + xx * tw * z, sy + yy * th * z, tw * z, th * z)
       }
     }
     ctx.globalAlpha = 1
@@ -431,16 +321,8 @@ function drawToolPreview(ctx: CanvasRenderingContext2D, z: number, tw: number, t
   ctx.strokeRect(sx + 0.5, sy + 0.5, w * tw * z, h * th * z)
 }
 
-// ---------------- 渲染循环 ----------------
-function tick() {
-  if (needRedraw) {
-    needRedraw = false
-    draw()
-  }
-  raf = requestAnimationFrame(tick)
-}
-
-watch([rev, structRev, tool, showGrid, showObjects, selectedObjectId, highlightActiveLayer, unitPreset, unitImages], requestRedraw)
+watch([rev, structRev, tool, showGrid, showObjects, selectedObjectId, highlightActiveLayer,
+  unitPreset, unitImages, () => store.activeLayerIndex, () => store.activeObjectGroupIndex, () => store.stamp], requestRedraw)
 watch(() => [view.x, view.y, view.zoom], () => {
   if (hoverScreen) {
     const world = screenToWorld(hoverScreen.x, hoverScreen.y)
@@ -626,7 +508,7 @@ function onMouseDown(e: MouseEvent) {
     return
   }
   // brush / erase
-  painting = true
+  painting = tile
   paintButton = e.button
   applyToolAt(tile.x, tile.y, e.button === 2)
   requestRedraw()
@@ -676,7 +558,14 @@ function onMouseMove(e: MouseEvent) {
     return
   }
   if (painting) {
-    applyToolAt(tile.x, tile.y, paintButton === 2)
+    // 快速拖动时，浏览器可能合并多个鼠标事件。
+    const dx = tile.x - painting.x
+    const dy = tile.y - painting.y
+    const steps = Math.max(Math.abs(dx), Math.abs(dy))
+    for (let i = 1; i <= steps; i++) {
+      applyToolAt(painting.x + Math.round(dx * i / steps), painting.y + Math.round(dy * i / steps), paintButton === 2)
+    }
+    painting = tile
   }
   if (rectStart && rectPreview.value) {
     rectPreview.value = { x0: rectStart.x, y0: rectStart.y, x1: tile.x, y1: tile.y }
@@ -713,7 +602,7 @@ function onMouseUp() {
     return
   }
   if (painting) {
-    painting = false
+    painting = null
     store.commitStroke(paintButton === 2 ? '擦除' : '绘制')
     return
   }
@@ -845,7 +734,6 @@ onMounted(() => {
   window.addEventListener('keyup', onKeyUp)
   window.addEventListener('mouseup', onMouseUp)
   window.addEventListener('blur', onWindowBlur)
-  raf = requestAnimationFrame(tick)
   fitView()
 })
 onBeforeUnmount(() => {
@@ -864,12 +752,12 @@ watch(
     return store.map ? `${store.map.width}x${store.map.height}` : ''
   }],
   () => {
-    panning = painting = spaceHeld = false
+    panning = spaceHeld = false
+    painting = null
     objDrag = null
     rectStart = null
     rectPreview.value = hoverTile.value = null
     hoverScreen = null
-    gidToTilesetCache.clear()
     fitView()
   },
 )

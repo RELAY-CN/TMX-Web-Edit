@@ -75,6 +75,17 @@ describe('导入单位对象的渲染坐标', () => {
     expect(call.slice(5)).toEqual([expect.closeTo(5), expect.closeTo(-92.5), 95, 95])
   })
 
+  it('绘制完成后不再循环申请帧，多个变化合并成一帧', async () => {
+    await render('')
+    expect(requestAnimationFrame).toHaveBeenCalledTimes(1)
+    store.activeLayerIndex = 1
+    store.showGrid = false
+    await nextTick()
+    expect(requestAnimationFrame).toHaveBeenCalledTimes(2)
+    frame(1)
+    expect(requestAnimationFrame).toHaveBeenCalledTimes(2)
+  })
+
   it('模组单位保留显式图块图片，并使用游戏矩形位置', async () => {
     const call = await render('<property name="customUnit" value="modTank"/><property name="team" value="0"/>', '3', '', '', true)
     expect(call[0]).toBe(store.map!.tilesets[0].bitmap)

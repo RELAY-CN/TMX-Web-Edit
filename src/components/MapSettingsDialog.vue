@@ -12,29 +12,23 @@ const m = store.map!
 const width = ref(m.width)
 const height = ref(m.height)
 
-const props = computed(() => Object.entries(store.map?.properties ?? {}))
+const draft = ref({ ...m.properties })
+const valid = computed(() => (width.value === m.width && height.value === m.height) ||
+  [width.value, height.value].every(n => Number.isInteger(n) && n >= 10 && n <= 2000))
 const newKey = ref('')
 const newValue = ref('')
 
 function apply() {
-  if (width.value !== m.width || height.value !== m.height) {
-    store.resizeMap(Math.max(10, width.value), Math.max(10, height.value))
-  }
+  if (!valid.value || store.map !== m) return
+  if (newKey.value.trim()) addProp()
+  store.resizeMap(width.value, height.value, draft.value)
   emit('close')
-}
-
-function setMapProp(key: string, value: string) {
-  const map = store.map
-  if (!map) return
-  if (value === '') delete map.properties[key]
-  else map.properties[key] = value
-  store.bumpStruct()
 }
 
 function addProp() {
   const k = newKey.value.trim()
   if (!k) return
-  setMapProp(k, newValue.value)
+  draft.value[k] = newValue.value
   newKey.value = ''
   newValue.value = ''
 }
@@ -58,10 +52,11 @@ function addProp() {
         <p class="hint">缩小会裁掉右/下侧内容；扩大在右/下侧补空（Ground 层记得补满地块，游戏要求每格必须有地面）</p>
 
         <div class="sec-title" style="margin-top: 10px">地图属性（map properties）</div>
-        <div v-for="[k, v] in props" :key="k" class="prop-row">
+        <p v-if="!valid" role="alert">地图宽高必须是 10 至 2000 的整数</p>
+        <div v-for="k in Object.keys(draft)" :key="k" class="prop-row">
           <code class="pk">{{ k }}</code>
-          <input :value="v" @change="setMapProp(k, ($event.target as HTMLInputElement).value)" />
-          <button class="icon danger" @click="setMapProp(k, '')">✕</button>
+          <input v-model="draft[k]" :aria-label="k" />
+          <button class="icon danger" :aria-label="'删除属性 ' + k" @click="delete draft[k]">✕</button>
         </div>
         <div class="prop-row">
           <input v-model="newKey" placeholder="属性名" style="max-width: 130px" @keydown.enter="addProp" />
@@ -71,7 +66,7 @@ function addProp() {
       </div>
       <div class="dialog-footer">
         <button @click="emit('close')">取消</button>
-        <button class="primary" @click="apply">应用</button>
+        <button class="primary" :disabled="!valid" @click="apply">应用</button>
       </div>
     </div>
   </div>

@@ -12,7 +12,7 @@ import { serializeTmx } from '@/tmx/serialize'
 import { resolveTsx } from '@/game/builtin'
 import { isObjectGroup, isTileLayer } from '@/tmx/types'
 
-const SAMPLE_DIR = path.resolve(__dirname, '..', '..', '..')
+const SAMPLE_DIR = process.env.TMX_SAMPLE_DIR ?? path.resolve(__dirname, '..', '..', '..')
 
 function findSampleTmx(): string | null {
   try {
@@ -96,13 +96,9 @@ describe('TMX 往返', () => {
     expect(spawn.properties['delay']).toBe('5s')
   })
 
-  it('真实游戏地图: 解析→序列化→再解析 图层与对象一致', () => {
-    const sample = findSampleTmx()
-    if (!sample) {
-      console.warn('未找到示例 tmx，跳过')
-      return
-    }
-    const xml = fs.readFileSync(sample, 'utf8')
+  const sample = findSampleTmx()
+  it.skipIf(!sample)('真实游戏地图: 解析→序列化→再解析 图层与对象一致', () => {
+    const xml = fs.readFileSync(sample!, 'utf8')
     const map1 = parseTmx(xml, resolveTsx)
     expect(map1.width).toBeGreaterThan(0)
     expect(map1.layers.length).toBeGreaterThan(0)
